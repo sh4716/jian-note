@@ -166,7 +166,7 @@ def test_floating_notes_session_persist_and_restore(qapp, tmp_path: Path) -> Non
         n1_id = win.notes_tab._current_note_id
         assert n1_id is not None
         win.notes_tab._popout_current_note()
-        fw1 = win.notes_tab._floating_windows[n1_id]
+        fw1 = win.notes_tab._floating_windows[(n1_id, None)]
         fw1.resize(260, 280)
         fw1.move(60, 50)
         fw1._cycle_opacity()
@@ -175,7 +175,7 @@ def test_floating_notes_session_persist_and_restore(qapp, tmp_path: Path) -> Non
         n2_id = win.notes_tab._current_note_id
         assert n2_id is not None and n2_id != n1_id
         win.notes_tab._popout_current_note()
-        fw2 = win.notes_tab._floating_windows[n2_id]
+        fw2 = win.notes_tab._floating_windows[(n2_id, None)]
         fw2.resize(300, 240)
         fw2.move(220, 120)
         fw2.btn_pin.setChecked(False)
@@ -201,7 +201,7 @@ def test_floating_notes_session_persist_and_restore(qapp, tmp_path: Path) -> Non
         assert win2.notes_tab.floating_note_count() == 2
 
         for nid, exp in expected.items():
-            restored_fw = win2.notes_tab._floating_windows[nid]
+            restored_fw = win2.notes_tab._floating_windows[(nid, None)]
             assert restored_fw.x() == exp["x"]
             assert restored_fw.y() == exp["y"]
             assert restored_fw.width() == exp["w"]
@@ -275,7 +275,7 @@ def test_reminder_due_flash_snooze_and_clear(qapp, tmp_path: Path) -> None:
         # Open floating window for this note
         fw = win.notes_tab.open_or_focus_floating_note(note.id)
         assert fw is not None
-        assert "⏰" in fw.status_label.text()
+        assert "提醒" in fw.status_label.text()
 
         # 1. Trigger due reminder -> notifies, flashes floating window, shows alert dialog
         with patch.object(adapter.window_helper, "send_notification") as mock_notify:
@@ -284,7 +284,7 @@ def test_reminder_due_flash_snooze_and_clear(qapp, tmp_path: Path) -> None:
             assert triggered == 1
             mock_notify.assert_called_once()
             assert fw._flashing is True
-            assert fw.status_label.text() == "⏰ 提醒时间到"
+            assert fw.status_label.text() == "提醒时间到"
             assert "3px solid #EF4444" in fw.frame.styleSheet()
             assert note.id in win._active_alert_dialogs
 
@@ -321,5 +321,199 @@ def test_reminder_due_flash_snooze_and_clear(qapp, tmp_path: Path) -> None:
     finally:
         win.prepare_for_quit()
         win.close()
+        adapter.cleanup()
+        db.close()
+
+
+def test_vector_icons_no_emoji_and_floating_8way_resize(qapp, tmp_path: Path) -> None:
+    import re
+    from PySide6.QtCore import QPoint, Qt
+
+    from ui.icons import create_ui_icon
+
+    # 1. All 13 vector UI icons render non-null and use cache
+    expected_icons = (
+        "pin",
+        "pin_filled",
+        "alarm",
+        "alarm_active",
+        "opacity",
+        "palette",
+        "pause",
+        "play",
+        "settings",
+        "minimize",
+        "close",
+        "note",
+        "todo",
+        "popout",
+    )
+    for name in expected_icons:
+        ic1 = create_ui_icon(name, "#334155", 16)
+        ic2 = create_ui_icon(name, "#334155", 16)
+        assert not ic1.isNull()
+        assert ic1 is ic2
+
+    # 2. Verify zero emoji characters remain in ui/**/*.py
+    emoji_pat = re.compile(r"[\U00010000-\U0010ffff\u2300-\u27bf\u2b00-\u2bff\u2139]")
+    ui_root = Path(__file__).resolve().parent.parent / "ui"
+    for py_file in sorted(ui_root.rglob("*.py")):
+        hits = emoji_pat.findall(py_file.read_text(encoding="utf-8"))
+        assert not hits, f"Found unexpected emoji/symbol {hits} in {py_file}"
+
+    # 3. Verify MainWindow icons & FloatingNoteWindow 8-way resizing
+    db = Database(tmp_path / "resize_icon_data")
+    mgr = ClipboardManager(db)
+    adapter = create_platform_adapter(qapp, env={}, sys_platform="win32")
+    win = MainWindow(qapp, db, mgr, adapter)
+    try:
+        for btn in (win.btn_pause, win.btn_pin, win.btn_settings, win.btn_min, win.btn_close):
+            assert btn.text() == ""
+            assert not btn.icon().isNull()
+
+        win._apply_theme_key("dark")
+        assert win._icon_color() == "#CBD5E1"
+        win._apply_theme_key("warm_yellow")
+        assert win._icon_color() == "#334155"
+
+        note = db.create_note(title="缩放测试", content="body", is_pinned=True)
+        fw = win.notes_tab.open_or_focus_floating_note(note.id)
+        assert fw is not None
+        fw.resize(300, 320)
+        fw.move(120, 120)
+        qapp.processEvents()
+
+        # Check all 8 edge/corner hit zones + center
+        w, h = fw.width(), fw.height()
+        assert fw._hit_test_edges(QPoint(2, 2)) == "TL"
+        assert fw._hit_test_edges(QPoint(w - 2, 2)) == "TR"
+        assert fw._hit_test_edges(QPoint(2, h - 2)) == "BL"
+        assert fw._hit_test_edges(QPoint(w - 2, h - 2)) == "BR"
+        assert fw._hit_test_edges(QPoint(2, h // 2)) == "L"
+        assert fw._hit_test_edges(QPoint(w - 2, h // 2)) == "R"
+        assert fw._hit_test_edges(QPoint(w // 2, 2)) == "T"
+        assert fw._hit_test_edges(QPoint(w // 2, h - 2)) == "B"
+        assert fw._hit_test_edges(QPoint(w // 2, h // 2)) == ""
+
+        # Verify resize updates geometry, clamps to min size, and emits geometry_changed
+        resizes = []
+        fw.geometry_changed.connect(lambda: resizes.append(1))
+        start_pos = QPoint(420, 440)
+        assert fw._begin_resize("BR", start_pos) is True
+        fw._apply_resize(QPoint(470, 500))
+        assert fw.width() == 350 and fw.height() == 380
+
+        # Shrinking past minimum is clamped cleanly
+        fw._apply_resize(QPoint(100, 100))
+        assert fw.width() == fw.minimumWidth()
+        assert fw.height() == fw.minimumHeight()
+
+        fw._end_resize()
+        assert len(resizes) == 1
+        assert fw._resize_edges == ""
+    finally:
+        win.prepare_for_quit()
+        win.close()
+        adapter.cleanup()
+        db.close()
+
+
+def test_theme_spinbox_arrows_and_split_todo_floating_cards(qapp, tmp_path: Path) -> None:
+    import re
+
+    from ui.floating_note import parse_todo_markdown
+    from ui.theme_manager import load_theme_qss
+
+    # 1. Verify all 4 themes inject QSpinBox::up-arrow & generated PNG files exist on disk
+    url_pat = re.compile(r"url\(([^)]+\.png)\)")
+    for theme_key, _label in THEMES:
+        qss = load_theme_qss(theme_key)
+        assert "QSpinBox::up-arrow" in qss
+        assert "QSpinBox::down-arrow" in qss
+        assert "QComboBox::down-arrow" in qss
+        urls = set(url_pat.findall(qss))
+        assert len(urls) >= 2
+        for u in urls:
+            png_file = Path(u)
+            assert png_file.is_file() and png_file.stat().st_size > 0
+
+    # 2. Verify splitting todo into individual floating sticky cards, checking item 0,
+    #    persisting without affecting item 1, and restoring positions on restart.
+    db = Database(tmp_path / "split_todo_data")
+    mgr = ClipboardManager(db)
+    adapter = create_platform_adapter(qapp, env={}, sys_platform="win32")
+    win = MainWindow(qapp, db, mgr, adapter)
+    win2 = None
+    try:
+        todo_note = db.create_note(
+            title="周报待办",
+            content="- [ ] 汇总科室数据\n- [ ] 发送领导审阅",
+            note_type="todo",
+            theme_color="#E8F5E9",
+        )
+        win.notes_tab._current_note_id = todo_note.id
+        win.notes_tab.refresh(select_first=False)
+
+        assert win.notes_tab.btn_popout.text() == "拆出清单"
+        assert not win.notes_tab.btn_popout_split.isHidden()
+
+        count = win.notes_tab._split_current_todos()
+        qapp.processEvents()
+        assert count == 2
+        assert win.notes_tab.floating_note_count() == 2
+
+        fw0 = win.notes_tab._floating_windows[(todo_note.id, 0)]
+        fw1 = win.notes_tab._floating_windows[(todo_note.id, 1)]
+        assert fw0.todo_item_index == 0
+        assert fw1.todo_item_index == 1
+        assert fw0.single_todo_text.toPlainText() == "汇总科室数据"
+        assert fw1.single_todo_text.toPlainText() == "发送领导审阅"
+
+        # Move to explicit coords inside offscreen viewport
+        fw0.move(70, 60)
+        fw0.resize(240, 140)
+        fw1.move(280, 120)
+        fw1.resize(250, 150)
+
+        # Check item 0 in its independent floating card and persist
+        fw0.single_todo_check.setChecked(True)
+        fw0.flush_pending_save()
+        qapp.processEvents()
+
+        fresh = db.get_note(todo_note.id)
+        assert fresh is not None
+        parsed = parse_todo_markdown(fresh.content)
+        assert parsed == [(True, "汇总科室数据"), (False, "发送领导审阅")]
+        assert fresh.content.splitlines()[0] == "- [x] 汇总科室数据"
+        assert fresh.content.splitlines()[1] == "- [ ] 发送领导审阅"
+
+        exp0 = fw0.export_session_state()
+        exp1 = fw1.export_session_state()
+        assert exp0["todo_item_index"] == 0
+        assert exp1["todo_item_index"] == 1
+
+        # Quit & rebuild MainWindow -> restore both single-todo sticky cards at original positions
+        win.prepare_for_quit()
+        win.close()
+        assert win.notes_tab.floating_note_count() == 0
+
+        win2 = MainWindow(qapp, db, mgr, adapter)
+        restored = win2.restore_floating_notes()
+        qapp.processEvents()
+        assert restored == 2
+        assert win2.notes_tab.floating_note_count() == 2
+
+        r0 = win2.notes_tab._floating_windows[(todo_note.id, 0)]
+        r1 = win2.notes_tab._floating_windows[(todo_note.id, 1)]
+        assert r0.x() == exp0["x"] and r0.y() == exp0["y"]
+        assert r0.width() == exp0["w"] and r0.height() == exp0["h"]
+        assert r0.single_todo_check.isChecked() is True
+        assert r1.x() == exp1["x"] and r1.y() == exp1["y"]
+        assert r1.width() == exp1["w"] and r1.height() == exp1["h"]
+        assert r1.single_todo_check.isChecked() is False
+    finally:
+        if win2 is not None:
+            win2.prepare_for_quit()
+            win2.close()
         adapter.cleanup()
         db.close()

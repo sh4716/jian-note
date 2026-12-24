@@ -74,6 +74,15 @@ STRIP_PATTERNS = [
     "lib/python3.11/idlelib",
     "lib/python3.11/ensurepip",
     "lib/python3.11/pydoc_data",
+	 "lib/qt6/plugins/help",
+    "lib/qt6/plugins/qmllint",
+    "lib/qt6/plugins/qmlls",
+    "lib/qt6/qhelpgenerator",
+    "lib/qt6/qmlaotstats",
+    "lib/qt6/qmlcachegen",
+    "lib/qt6/qmlimportscanner",
+    "lib/qt6/qmljsrootgen",
+	"lib/qt6/bin",
 ]
 
 STRIP_QT_LIB_PREFIXES = (
@@ -103,6 +112,8 @@ STRIP_QT_LIB_PREFIXES = (
     "libQt6Test",
     "libQt6TextToSpeech",
     "libQt6VirtualKeyboard",
+	"libQt6Labs",
+    "libpyside6qml",
 )
 
 CPP_RUNTIME_PREFIXES = ("libstdc++.so.6", "libgcc_s.so.1")
@@ -149,8 +160,10 @@ def trim_and_isolate_env(bundle_dir: Path, python_dir: Path) -> None:
     """Trim unused QtQuick/QML modules and apply dynamic library isolation strategy."""
     for rel in STRIP_PATTERNS:
         target = python_dir / rel
-        if target.exists():
+        if target.is_dir() and not target.is_symlink():
             shutil.rmtree(target, ignore_errors=True)
+        elif target.exists() or target.is_symlink():
+            target.unlink(missing_ok=True)
 
     # Remove __pycache__ and .a/.pyc bloat
     for cache_dir in python_dir.rglob("__pycache__"):

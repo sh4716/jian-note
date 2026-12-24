@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Dict, Optional
 
-from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, QRect, Qt, QTimer
+from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, QRect, QSize, Qt, QTimer
 from PySide6.QtGui import QCursor, QGuiApplication, QMouseEvent
 from PySide6.QtWidgets import (
     QApplication,
@@ -23,7 +23,7 @@ from core.app_info import APP_DISPLAY_NAME
 from core.clipboard_manager import ClipboardManager
 from core.database import Database, now_ms
 from platform_adapter.base import PlatformAdapter
-from ui.icons import create_app_icon
+from ui.icons import create_app_icon, create_ui_icon
 from ui.reminder_dialogs import ReminderAlertDialog, summarize_note_for_alert
 from ui.tabs.clipboard_tab import ClipboardTab
 from ui.tabs.notes_tab import NotesTab
@@ -55,6 +55,7 @@ class MainWindow(QWidget):
         self.adapter = adapter
         self._force_quit = False
         self.tray_icon = None
+        self._current_theme = db.get_setting("theme", "warm_yellow")
         self._notified_reminders: Dict[int, int] = {}
         self._active_alert_dialogs: Dict[int, ReminderAlertDialog] = {}
 
@@ -162,39 +163,44 @@ class MainWindow(QWidget):
 
         tb.addStretch(1)
 
-        self.btn_pause = QPushButton("⏸", self.title_bar)
+        self.btn_pause = QPushButton("", self.title_bar)
         self.btn_pause.setCheckable(True)
         self.btn_pause.setProperty("titleBtn", True)
+        self.btn_pause.setIconSize(QSize(15, 15))
         self.btn_pause.setToolTip("暂停 / 恢复剪贴板监听（隐私保护）")
         self.btn_pause.toggled.connect(self.set_clipboard_paused)
         tb.addWidget(self.btn_pause)
 
-        self.btn_pin = QPushButton("📌", self.title_bar)
+        self.btn_pin = QPushButton("", self.title_bar)
         self.btn_pin.setCheckable(True)
         self.btn_pin.setChecked(self.db.get_bool_setting("always_on_top", False))
         self.btn_pin.setProperty("titleBtn", True)
+        self.btn_pin.setIconSize(QSize(15, 15))
         self.btn_pin.setToolTip("窗口置顶开关")
         self.btn_pin.toggled.connect(self._on_pin_toggled)
         tb.addWidget(self.btn_pin)
 
-        btn_settings = QPushButton("⚙", self.title_bar)
-        btn_settings.setProperty("titleBtn", True)
-        btn_settings.setToolTip("偏好设置与备份恢复")
-        btn_settings.clicked.connect(self.open_settings_dialog)
-        tb.addWidget(btn_settings)
+        self.btn_settings = QPushButton("", self.title_bar)
+        self.btn_settings.setProperty("titleBtn", True)
+        self.btn_settings.setIconSize(QSize(15, 15))
+        self.btn_settings.setToolTip("偏好设置与备份恢复")
+        self.btn_settings.clicked.connect(self.open_settings_dialog)
+        tb.addWidget(self.btn_settings)
 
-        btn_min = QPushButton("—", self.title_bar)
-        btn_min.setProperty("titleBtn", True)
-        btn_min.setToolTip("最小化到系统托盘")
-        btn_min.clicked.connect(self.hide_to_tray)
-        tb.addWidget(btn_min)
+        self.btn_min = QPushButton("", self.title_bar)
+        self.btn_min.setProperty("titleBtn", True)
+        self.btn_min.setIconSize(QSize(15, 15))
+        self.btn_min.setToolTip("最小化到系统托盘")
+        self.btn_min.clicked.connect(self.hide_to_tray)
+        tb.addWidget(self.btn_min)
 
-        btn_close = QPushButton("×", self.title_bar)
-        btn_close.setObjectName("CloseBtn")
-        btn_close.setProperty("titleBtn", True)
-        btn_close.setToolTip("隐藏到系统托盘（后台继续运行）")
-        btn_close.clicked.connect(self.hide_to_tray)
-        tb.addWidget(btn_close)
+        self.btn_close = QPushButton("", self.title_bar)
+        self.btn_close.setObjectName("CloseBtn")
+        self.btn_close.setProperty("titleBtn", True)
+        self.btn_close.setIconSize(QSize(15, 15))
+        self.btn_close.setToolTip("隐藏到系统托盘（后台继续运行）")
+        self.btn_close.clicked.connect(self.hide_to_tray)
+        tb.addWidget(self.btn_close)
 
         root_layout.addWidget(self.title_bar)
 
@@ -254,6 +260,33 @@ class MainWindow(QWidget):
 
         self.adapter.clipboard_watcher.status_changed.connect(self._on_watcher_status_changed)
         self._update_status_badge()
+        self._refresh_theme_icons()
+
+    def _icon_color(self) -> str:
+        return "#CBD5E1" if self._current_theme == "dark" else "#334155"
+
+    def _refresh_title_icons(self) -> None:
+        color = self._icon_color()
+        pause_name = "play" if self.clipboard_manager.is_paused else "pause"
+        pause_color = "#FFFFFF" if self.btn_pause.isChecked() else color
+        pin_name = "pin_filled" if self.btn_pin.isChecked() else "pin"
+        pin_color = "#FFFFFF" if self.btn_pin.isChecked() else color
+
+        self.btn_pause.setIcon(create_ui_icon(pause_name, pause_color, 16))
+        self.btn_pin.setIcon(create_ui_icon(pin_name, pin_color, 16))
+        self.btn_settings.setIcon(create_ui_icon("settings", color, 16))
+        self.btn_min.setIcon(create_ui_icon("minimize", color, 16))
+        self.btn_close.setIcon(create_ui_icon("close", color, 16))
+
+    def _refresh_theme_icons(self) -> None:
+        color = self._icon_color()
+        self._refresh_title_icons()
+        self.notes_tab.set_icon_color(color)
+        self.clipboard_tab.set_icon_color(color)
+
+    def _apply_theme_key(self, theme_key: str) -> None:
+        self._current_theme = apply_theme(self.app, theme_key)
+        self._refresh_theme_icons()
 
     def switch_tab(self, index: int) -> None:
         self.stack.setCurrentIndex(index)
@@ -272,8 +305,8 @@ class MainWindow(QWidget):
         self.adapter.clipboard_watcher.set_paused(paused)
         self.btn_pause.blockSignals(True)
         self.btn_pause.setChecked(paused)
-        self.btn_pause.setText("▶" if paused else "⏸")
         self.btn_pause.blockSignals(False)
+        self._refresh_title_icons()
         self._update_status_badge()
         self.setWindowIcon(create_app_icon(paused=paused))
         if hasattr(self, "on_pause_state_changed") and callable(self.on_pause_state_changed):
@@ -302,7 +335,7 @@ class MainWindow(QWidget):
     def sync_clipboard_now(self) -> None:
         payload = self.adapter.clipboard_watcher.sync_now()
         if payload is not None:
-            self.show_toast("✓ 已同步当前系统剪贴板")
+            self.show_toast("已同步当前系统剪贴板")
         else:
             self.show_toast("当前剪贴板无新增内容")
 
@@ -325,7 +358,8 @@ class MainWindow(QWidget):
     def _on_pin_toggled(self, checked: bool) -> None:
         self.db.set_setting("always_on_top", checked)
         self.adapter.window_helper.set_always_on_top(self, checked)
-        self.show_toast("📌 已开启窗口置顶" if checked else "已取消窗口置顶")
+        self._refresh_title_icons()
+        self.show_toast("已开启窗口置顶" if checked else "已取消窗口置顶")
 
     def open_settings_dialog(self) -> None:
         self._edge_hide_timer.stop()
@@ -333,7 +367,7 @@ class MainWindow(QWidget):
             self._perform_edge_show()
 
         dlg = SettingsDialog(self.db, self.adapter, self)
-        dlg.theme_changed.connect(lambda key: apply_theme(self.app, key))
+        dlg.theme_changed.connect(self._apply_theme_key)
         dlg.opacity_changed.connect(self._apply_opacity)
         dlg.hotkey_apply_requested.connect(lambda hk: self._apply_hotkey(hk, dlg))
         dlg.edge_dock_changed.connect(self._on_edge_dock_setting_changed)
@@ -370,12 +404,12 @@ class MainWindow(QWidget):
         self.clipboard_tab.refresh()
 
     def reload_all_data(self) -> None:
-        apply_theme(self.app, self.db.get_setting("theme", "warm_yellow"))
+        self._apply_theme_key(self.db.get_setting("theme", "warm_yellow"))
         self._apply_opacity(self.db.get_int_setting("opacity", 96))
         self.clipboard_tab.refresh()
         self.notes_tab.refresh(select_first=True)
         self.snippets_tab.refresh()
-        self.show_toast("✓ 已重新加载全部本地数据")
+        self.show_toast("已重新加载全部本地数据")
 
     # ------------------------------------------------------------------
     # Visibility / Tray / Single-Instance Toggle
@@ -425,7 +459,7 @@ class MainWindow(QWidget):
 
             title = note.title.strip() or "未命名便签"
             self.adapter.window_helper.send_notification(
-                f"⏰ 便签提醒：{title}",
+                f"便签提醒：{title}",
                 summarize_note_for_alert(note),
                 tray_icon=self.tray_icon,
             )
@@ -474,7 +508,7 @@ class MainWindow(QWidget):
         self._notified_reminders.pop(note_id, None)
         self.notes_tab.stop_flash_floating_note(note_id)
         self.notes_tab.refresh_note_by_id(note_id)
-        self.show_toast(f"⏰ 已顺延 {minutes} 分钟后提醒")
+        self.show_toast(f"已顺延 {minutes} 分钟后提醒")
 
     def _on_reminder_open_note(self, note_id: int) -> None:
         self.notes_tab.stop_flash_floating_note(note_id)

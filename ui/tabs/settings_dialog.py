@@ -163,7 +163,7 @@ class SettingsDialog(QDialog):
             self.chk_edge_dock.setChecked(False)
             self.chk_edge_dock.setEnabled(False)
             self.spin_hide_delay.setEnabled(False)
-            edge_note = QLabel(f"ℹ {caps.edge_docking_note}", grp_platform)
+            edge_note = QLabel(f"说明：{caps.edge_docking_note}", grp_platform)
             edge_note.setWordWrap(True)
             edge_note.setProperty("muted", True)
             plat_layout.addWidget(edge_note)
@@ -174,7 +174,7 @@ class SettingsDialog(QDialog):
         plat_layout.addWidget(self.chk_auto_paste)
         if not caps.supports_auto_paste:
             self.chk_auto_paste.setVisible(False)
-            paste_note = QLabel(f"ℹ {caps.auto_paste_note}", grp_platform)
+            paste_note = QLabel(f"说明：{caps.auto_paste_note}", grp_platform)
             paste_note.setWordWrap(True)
             paste_note.setProperty("muted", True)
             plat_layout.addWidget(paste_note)
@@ -304,7 +304,7 @@ class SettingsDialog(QDialog):
 
     def set_hotkey_feedback(self, ok: bool, msg: str) -> None:
         if self.hotkey_status_label is not None:
-            prefix = "✓ " if ok else "⚠ "
+            prefix = "成功：" if ok else "提示："
             self.hotkey_status_label.setText(prefix + msg)
 
     def _copy_toggle_command(self) -> None:

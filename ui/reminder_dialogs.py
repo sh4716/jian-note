@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.database import NoteItem
+from ui.icons import create_ui_icon
 
 
 def format_remind_short(ts_ms: int) -> str:
@@ -51,7 +52,7 @@ def summarize_note_for_alert(note: NoteItem) -> str:
             else:
                 text = s
             if text:
-                unchecked.append(f"☐ {text}")
+                unchecked.append(f"[ ] {text}")
         if unchecked:
             shown = unchecked[:5]
             if len(unchecked) > 5:
@@ -94,10 +95,17 @@ class ReminderPickerDialog(QDialog):
         layout.setSpacing(10)
 
         title_text = note_title.strip() or "未命名便签"
-        header = QLabel(f"⏰ 为「{title_text}」设置提醒", self)
+        header_row = QHBoxLayout()
+        header_row.setSpacing(6)
+        icon_lbl = QLabel(self)
+        icon_lbl.setPixmap(create_ui_icon("alarm_active", "#D97706", 16).pixmap(16, 16))
+        icon_lbl.setFixedSize(16, 16)
+        header_row.addWidget(icon_lbl)
+        header = QLabel(f"为「{title_text}」设置提醒", self)
         header.setStyleSheet("font-weight: 700; font-size: 13px;")
         header.setWordWrap(True)
-        layout.addWidget(header)
+        header_row.addWidget(header, 1)
+        layout.addLayout(header_row)
 
         if self._current_remind_at is not None:
             status_str = f"当前提醒：{format_remind_full(self._current_remind_at)}"
@@ -214,7 +222,7 @@ class ReminderAlertDialog(QDialog):
         self.note_id = note.id
         self._note = note
 
-        self.setWindowTitle("⏰ 便签提醒")
+        self.setWindowTitle("便签提醒")
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self.setModal(False)
@@ -231,10 +239,17 @@ class ReminderAlertDialog(QDialog):
         layout.setSpacing(9)
 
         title = note.title.strip() or "未命名便签"
-        title_lbl = QLabel(f"⏰ {title}", self)
+        title_row = QHBoxLayout()
+        title_row.setSpacing(6)
+        icon_lbl = QLabel(self)
+        icon_lbl.setPixmap(create_ui_icon("alarm_active", "#D97706", 18).pixmap(18, 18))
+        icon_lbl.setFixedSize(18, 18)
+        title_row.addWidget(icon_lbl)
+        title_lbl = QLabel(title, self)
         title_lbl.setStyleSheet("font-size: 14px; font-weight: 700;")
         title_lbl.setWordWrap(True)
-        layout.addWidget(title_lbl)
+        title_row.addWidget(title_lbl, 1)
+        layout.addLayout(title_row)
 
         due_str = format_remind_full(note.remind_at) if note.remind_at is not None else "刚刚"
         due_lbl = QLabel(f"到期时间：{due_str}", self)

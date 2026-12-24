@@ -333,4 +333,4 @@ class ToolboxTab(QWidget):
             return
         self.clipboard_manager.suppress_next_hash(compute_text_hash(text))
         QApplication.clipboard().setText(text)
-        self.toast_requested.emit(f"✓ 已复制{label}到剪贴板")
+        self.toast_requested.emit(f"已复制{label}到剪贴板")

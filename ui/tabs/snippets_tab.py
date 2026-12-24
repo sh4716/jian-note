@@ -278,7 +278,7 @@ class SnippetsTab(QWidget):
             return
         self.clipboard_manager.suppress_next_hash(compute_text_hash(snippet.content))
         QApplication.clipboard().setText(snippet.content)
-        self.toast_requested.emit(f"✓ 已复制「{snippet.title}」")
+        self.toast_requested.emit(f"已复制「{snippet.title}」")
         self.copy_completed_for_paste.emit()
 
     def _on_add_snippet(self) -> None:
@@ -287,7 +287,7 @@ class SnippetsTab(QWidget):
             grp, title, content = dlg.values()
             self.db.create_snippet(title=title, content=content, group_name=grp)
             self.refresh()
-            self.toast_requested.emit(f"✓ 已新增短语「{title}」")
+            self.toast_requested.emit(f"已新增短语「{title}」")
 
     def _on_edit_snippet(self, snippet_id: int) -> None:
         snippet = self.db.get_snippet(snippet_id)
@@ -298,7 +298,7 @@ class SnippetsTab(QWidget):
             grp, title, content = dlg.values()
             self.db.update_snippet(snippet_id, group_name=grp, title=title, content=content)
             self.refresh()
-            self.toast_requested.emit(f"✓ 已更新短语「{title}」")
+            self.toast_requested.emit(f"已更新短语「{title}」")
 
     def _on_delete_snippet(self, snippet_id: int) -> None:
         snippet = self._snippets_by_id.get(snippet_id)

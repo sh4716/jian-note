@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, Optional
 
-from PySide6.QtCore import QPoint, Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QMouseEvent, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -31,6 +31,7 @@ from core.clipboard_manager import ClipboardManager, compute_text_hash
 from core.database import ClipboardItem
 from core.text_tools import clean_official_document_text
 from platform_adapter.base import PlatformAdapter, write_item_to_qt_clipboard
+from ui.icons import create_ui_icon
 
 
 def format_relative_time(ts_ms: int) -> str:
@@ -123,6 +124,8 @@ class ClipboardCardWidget(QFrame):
         item: ClipboardItem,
         image_abs_path: Optional[Path] = None,
         parent: Optional[QWidget] = None,
+        *,
+        icon_color: str = "#334155",
     ) -> None:
         super().__init__(parent)
         self.item = item
@@ -158,15 +161,21 @@ class ClipboardCardWidget(QFrame):
             btn_wash.clicked.connect(lambda: self.wash_clicked.emit(self.item.id))
             header.addWidget(btn_wash)
 
-        btn_pin = QPushButton("★" if item.is_pinned else "☆", self)
+        btn_pin = QPushButton("", self)
         btn_pin.setProperty("cardAction", True)
+        btn_pin.setIconSize(QSize(13, 13))
+        btn_pin.setIcon(
+            create_ui_icon("pin_filled" if item.is_pinned else "pin", icon_color, 14)
+        )
         btn_pin.setToolTip("取消收藏置顶" if item.is_pinned else "收藏置顶（不会被自动清理）")
         btn_pin.clicked.connect(lambda: self.pin_clicked.emit(self.item.id))
         header.addWidget(btn_pin)
 
-        btn_del = QPushButton("×", self)
+        btn_del = QPushButton("", self)
         btn_del.setProperty("cardAction", True)
         btn_del.setProperty("danger", True)
+        btn_del.setIconSize(QSize(13, 13))
+        btn_del.setIcon(create_ui_icon("close", icon_color, 14))
         btn_del.setToolTip("删除记录")
         btn_del.clicked.connect(lambda: self.delete_clicked.emit(self.item.id))
         header.addWidget(btn_del)
@@ -264,6 +273,7 @@ class ClipboardTab(QWidget):
         self.manager = manager
         self.adapter = adapter
         self._current_filter = "all"
+        self._icon_color = "#334155"
         self._items_by_id: Dict[int, ClipboardItem] = {}
 
         self._search_timer = QTimer(self)
@@ -363,9 +373,14 @@ class ClipboardTab(QWidget):
         footer.addWidget(self.btn_clear)
         layout.addLayout(footer)
 
+    def set_icon_color(self, color: str) -> None:
+        if self._icon_color != color:
+            self._icon_color = color
+            self.refresh()
+
     def set_wayland_status(self, is_bg_active: bool, message: str) -> None:
         if not is_bg_active:
-            self.warning_label.setText(f"⚠ {message}")
+            self.warning_label.setText(f"提示：{message}")
             self.warning_banner.show()
         else:
             self.warning_banner.hide()
@@ -404,7 +419,12 @@ class ClipboardTab(QWidget):
                     if item.content_type == "image"
                     else None
                 )
-                card = ClipboardCardWidget(item, img_path, self._list_host)
+                card = ClipboardCardWidget(
+                    item,
+                    img_path,
+                    self._list_host,
+                    icon_color=self._icon_color,
+                )
                 card.copy_clicked.connect(self._on_copy_item)
                 card.wash_clicked.connect(self._on_wash_item)
                 card.pin_clicked.connect(self._on_pin_item)
@@ -431,9 +451,9 @@ class ClipboardTab(QWidget):
         ok = write_item_to_qt_clipboard(clipboard, item, img_path)
         if ok:
             if not self.adapter.capabilities.supports_auto_paste:
-                self.toast_requested.emit("✓ 已写入剪贴板，请手动 Ctrl+V 粘贴")
+                self.toast_requested.emit("已写入剪贴板，请手动 Ctrl+V 粘贴")
             else:
-                self.toast_requested.emit("✓ 已复制到剪贴板")
+                self.toast_requested.emit("已复制到剪贴板")
             self.copy_completed_for_paste.emit()
         else:
             self.toast_requested.emit("复制失败：关联文件或图片不可用")
@@ -451,13 +471,13 @@ class ClipboardTab(QWidget):
         self.manager.suppress_next_hash(compute_text_hash(cleaned))
         clipboard.setText(cleaned)
         self.toast_requested.emit(
-            f"✓ 公文洗稿完成并已复制（合并 {res.merged_breaks} 处断行）"
+            f"公文洗稿完成并已复制（合并 {res.merged_breaks} 处断行）"
         )
 
     def _on_pin_item(self, item_id: int) -> None:
         new_state = self.manager.toggle_pin(item_id)
         if new_state is not None:
-            self.toast_requested.emit("★ 已收藏置顶" if new_state else "已取消收藏置顶")
+            self.toast_requested.emit("已收藏置顶" if new_state else "已取消收藏置顶")
 
     def _on_delete_item(self, item_id: int) -> None:
         self.manager.delete_item(item_id)
