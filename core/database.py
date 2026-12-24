@@ -624,6 +624,20 @@ class Database:
             self.conn.commit()
             return cur.rowcount > 0
 
+    def list_due_reminders(self, now_ts_ms: Optional[int] = None) -> List[NoteItem]:
+        """Return notes whose scheduled reminder time is due (remind_at <= now_ts_ms)."""
+        ts = now_ts_ms if now_ts_ms is not None else now_ms()
+        with self._lock:
+            rows = self.conn.execute(
+                """
+                SELECT * FROM notes
+                WHERE remind_at IS NOT NULL AND remind_at <= ?
+                ORDER BY remind_at ASC
+                """,
+                (ts,),
+            ).fetchall()
+            return [self._row_to_note(r) for r in rows]
+
     # ------------------------------------------------------------------
     # Snippets CRUD
     # ------------------------------------------------------------------

@@ -152,3 +152,174 @@ def test_single_instance_ipc_toggle(qapp, tmp_path: Path) -> None:
         assert received == ["TOGGLE"]
     finally:
         server.close()
+
+
+def test_floating_notes_session_persist_and_restore(qapp, tmp_path: Path) -> None:
+    db = Database(tmp_path / "floating_session_data")
+    mgr = ClipboardManager(db)
+    adapter = create_platform_adapter(qapp, env={}, sys_platform="win32")
+    win = MainWindow(qapp, db, mgr, adapter)
+    win2 = None
+    try:
+        # Create and pop out 2 distinct floating sticky notes
+        win.notes_tab._create_note("text")
+        n1_id = win.notes_tab._current_note_id
+        assert n1_id is not None
+        win.notes_tab._popout_current_note()
+        fw1 = win.notes_tab._floating_windows[n1_id]
+        fw1.resize(260, 280)
+        fw1.move(60, 50)
+        fw1._cycle_opacity()
+
+        win.notes_tab._create_note("todo")
+        n2_id = win.notes_tab._current_note_id
+        assert n2_id is not None and n2_id != n1_id
+        win.notes_tab._popout_current_note()
+        fw2 = win.notes_tab._floating_windows[n2_id]
+        fw2.resize(300, 240)
+        fw2.move(220, 120)
+        fw2.btn_pin.setChecked(False)
+        qapp.processEvents()
+
+        assert win.notes_tab.floating_note_count() == 2
+        expected = {
+            n1_id: fw1.export_session_state(),
+            n2_id: fw2.export_session_state(),
+        }
+
+        # Quit preserves all open floating notes' session before closing
+        win.prepare_for_quit()
+        win.close()
+        assert win.notes_tab.floating_note_count() == 0
+
+        # Rebuild MainWindow with the same DB and restore session
+        win2 = MainWindow(qapp, db, mgr, adapter)
+        restored_count = win2.restore_floating_notes()
+        qapp.processEvents()
+
+        assert restored_count == 2
+        assert win2.notes_tab.floating_note_count() == 2
+
+        for nid, exp in expected.items():
+            restored_fw = win2.notes_tab._floating_windows[nid]
+            assert restored_fw.x() == exp["x"]
+            assert restored_fw.y() == exp["y"]
+            assert restored_fw.width() == exp["w"]
+            assert restored_fw.height() == exp["h"]
+            assert restored_fw.btn_pin.isChecked() == exp["always_on_top"]
+            assert restored_fw._opacity_idx == exp["opacity_idx"]
+    finally:
+        if win2 is not None:
+            win2.prepare_for_quit()
+            win2.close()
+        adapter.cleanup()
+        db.close()
+
+
+def test_main_window_translucent_and_always_on_top(qapp, tmp_path: Path) -> None:
+    from PySide6.QtCore import Qt
+
+    db = Database(tmp_path / "translucent_data")
+    mgr = ClipboardManager(db)
+    adapter = create_platform_adapter(qapp, env={}, sys_platform="win32")
+    win = MainWindow(qapp, db, mgr, adapter)
+    try:
+        assert win.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground) is True
+        assert win.autoFillBackground() is False
+        win.move(100, 90)
+        win.show()
+        qapp.processEvents()
+        orig_pos = win.pos()
+
+        adapter.window_helper.set_always_on_top(win, True)
+        qapp.processEvents()
+        assert win.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground) is True
+        assert bool(win.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
+        assert win.pos() == orig_pos
+
+        adapter.window_helper.set_always_on_top(win, False)
+        qapp.processEvents()
+        assert win.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground) is True
+        assert not bool(win.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
+        assert win.pos() == orig_pos
+    finally:
+        win.prepare_for_quit()
+        win.close()
+        adapter.cleanup()
+        db.close()
+
+
+def test_reminder_due_flash_snooze_and_clear(qapp, tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    from core.database import now_ms
+
+    db = Database(tmp_path / "reminder_data")
+    mgr = ClipboardManager(db)
+    adapter = create_platform_adapter(qapp, env={}, sys_platform="win32")
+    win = MainWindow(qapp, db, mgr, adapter)
+    try:
+        past_ts = now_ms() - 60_000
+        note = db.create_note(
+            title="提交季度报表",
+            content="- [ ] 核对数据\n- [x] 整理附件",
+            note_type="todo",
+            remind_at=past_ts,
+        )
+        win.notes_tab.refresh(select_first=False)
+
+        # Verify DB due query
+        due = db.list_due_reminders()
+        assert [n.id for n in due] == [note.id]
+
+        # Open floating window for this note
+        fw = win.notes_tab.open_or_focus_floating_note(note.id)
+        assert fw is not None
+        assert "⏰" in fw.status_label.text()
+
+        # 1. Trigger due reminder -> notifies, flashes floating window, shows alert dialog
+        with patch.object(adapter.window_helper, "send_notification") as mock_notify:
+            triggered = win.check_due_reminders()
+            qapp.processEvents()
+            assert triggered == 1
+            mock_notify.assert_called_once()
+            assert fw._flashing is True
+            assert fw.status_label.text() == "⏰ 提醒时间到"
+            assert "3px solid #EF4444" in fw.frame.styleSheet()
+            assert note.id in win._active_alert_dialogs
+
+            # 2. Polling again with unchanged remind_at must NOT re-trigger
+            assert win.check_due_reminders() == 0
+            assert mock_notify.call_count == 1
+
+            # 3. Click "稍后 10 分钟" -> stops flash & pushes remind_at ~10min into future
+            dlg = win._active_alert_dialogs[note.id]
+            before_snooze = now_ms()
+            dlg.btn_snooze.click()
+            qapp.processEvents()
+            assert fw._flashing is False
+            snoozed_note = db.get_note(note.id)
+            assert snoozed_note is not None and snoozed_note.remind_at is not None
+            assert snoozed_note.remind_at >= before_snooze + 9 * 60 * 1000
+            assert db.list_due_reminders() == []
+
+            # 4. Simulate 10 minutes passing -> triggers again & flashes again
+            triggered2 = win.check_due_reminders(now_ts_ms=snoozed_note.remind_at + 1000)
+            qapp.processEvents()
+            assert triggered2 == 1
+            assert mock_notify.call_count == 2
+            assert fw._flashing is True
+
+            # 5. Click "知道了" -> clears remind_at in DB & stops flash
+            dlg2 = win._active_alert_dialogs[note.id]
+            dlg2.btn_ack.click()
+            qapp.processEvents()
+            assert fw._flashing is False
+            cleared_note = db.get_note(note.id)
+            assert cleared_note is not None and cleared_note.remind_at is None
+            assert db.list_due_reminders() == []
+    finally:
+        win.prepare_for_quit()
+        win.close()
+        adapter.cleanup()
+        db.close()

@@ -238,12 +238,17 @@ class BaseWindowHelper(ABC):
 
     def set_always_on_top(self, widget: QWidget, enabled: bool) -> None:
         was_visible = widget.isVisible()
+        was_translucent = widget.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        pos = widget.pos()
         flags = widget.windowFlags()
         if enabled:
             flags |= Qt.WindowType.WindowStaysOnTopHint
         else:
             flags &= ~Qt.WindowType.WindowStaysOnTopHint
         widget.setWindowFlags(flags)
+        if was_translucent:
+            widget.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+            widget.move(pos)
         if was_visible:
             widget.show()
 

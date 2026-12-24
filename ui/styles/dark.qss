@@ -5,7 +5,11 @@
     color: #E2E8F0;
 }
 
-QWidget#MainWindow, QDialog {
+QWidget#MainWindow {
+    background: transparent;
+}
+
+QDialog {
     background-color: #1B1E24;
 }
 

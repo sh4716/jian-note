@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from typing import Dict, Optional
 
 from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
+    QDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -23,6 +26,7 @@ from PySide6.QtWidgets import (
 from core.app_info import NOTE_COLORS
 from core.database import Database, NoteItem
 from ui.floating_note import FloatingNoteWindow, TodoEditorWidget
+from ui.reminder_dialogs import ReminderPickerDialog, format_remind_full, format_remind_short
 
 
 class NotesTab(QWidget):
@@ -37,11 +41,17 @@ class NotesTab(QWidget):
         self._current_note_id: Optional[int] = None
         self._loading = False
         self._floating_windows: Dict[int, FloatingNoteWindow] = {}
+        self._preserving_session = False
 
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
         self._save_timer.setInterval(300)
         self._save_timer.timeout.connect(self._persist_current_note)
+
+        self._session_save_timer = QTimer(self)
+        self._session_save_timer.setSingleShot(True)
+        self._session_save_timer.setInterval(400)
+        self._session_save_timer.timeout.connect(self.save_floating_session)
 
         self._build_ui()
         self.refresh(select_first=True)
@@ -121,6 +131,12 @@ class NotesTab(QWidget):
         self.btn_pin.clicked.connect(self._toggle_pin)
         tool_row.addWidget(self.btn_pin)
 
+        self.btn_remind = QPushButton("⏰ 提醒", editor_pane)
+        self.btn_remind.setProperty("cardAction", True)
+        self.btn_remind.setToolTip("设置或清除定时提醒")
+        self.btn_remind.clicked.connect(self._on_edit_reminder)
+        tool_row.addWidget(self.btn_remind)
+
         self.btn_popout = QPushButton("拆出悬浮窗", editor_pane)
         self.btn_popout.setProperty("cardAction", True)
         self.btn_popout.setToolTip("将当前便签拆出为独立的桌面小便签悬浮窗")
@@ -164,8 +180,9 @@ class NotesTab(QWidget):
         for idx, note in enumerate(notes):
             icon = "☑️" if note.note_type == "todo" else "📝"
             pin_prefix = "📌 " if note.is_pinned else ""
+            remind_prefix = "⏰ " if note.remind_at is not None else ""
             title = note.title.strip() or (note.content.splitlines()[0][:20] if note.content.strip() else "未命名便签")
-            lw_item = QListWidgetItem(f"{pin_prefix}{icon} {title}")
+            lw_item = QListWidgetItem(f"{pin_prefix}{remind_prefix}{icon} {title}")
             lw_item.setData(Qt.ItemDataRole.UserRole, note.id)
             self.note_list.addItem(lw_item)
             if note.id == self._current_note_id:
@@ -189,6 +206,7 @@ class NotesTab(QWidget):
             self.todo_editor,
             self.btn_mode,
             self.btn_pin,
+            self.btn_remind,
             self.btn_popout,
             self.btn_delete,
         ):
@@ -208,6 +226,7 @@ class NotesTab(QWidget):
             self._current_note_id = note.id
             self.title_edit.setText(note.title)
             self.btn_pin.setText("★ 已置顶" if note.is_pinned else "☆ 置顶")
+            self._update_remind_controls(note)
             if note.note_type == "todo":
                 self.editor_stack.setCurrentIndex(1)
                 self.todo_editor.set_markdown(note.content)
@@ -216,7 +235,12 @@ class NotesTab(QWidget):
                 self.editor_stack.setCurrentIndex(0)
                 self.text_edit.setPlainText(note.content)
                 self.btn_mode.setText("切为待办")
-            self.save_status_label.setText("已自动保存")
+            if note.remind_at is not None:
+                self.save_status_label.setText(
+                    f"已自动保存 · ⏰ {format_remind_short(note.remind_at)}"
+                )
+            else:
+                self.save_status_label.setText("已自动保存")
         finally:
             self._loading = False
 
@@ -278,21 +302,103 @@ class NotesTab(QWidget):
         )
         if updated:
             self._notes_by_id[updated.id] = updated
-            self.save_status_label.setText("✓ 已自动保存")
+            if updated.remind_at is not None:
+                self.save_status_label.setText(
+                    f"✓ 已自动保存 · ⏰ {format_remind_short(updated.remind_at)}"
+                )
+            else:
+                self.save_status_label.setText("✓ 已自动保存")
             self._update_list_item_label(updated)
             # Sync open floating window if present
             fw = self._floating_windows.get(updated.id)
             if fw is not None:
                 fw.refresh_from_db()
 
+    def _update_remind_controls(self, note: NoteItem) -> None:
+        if note.remind_at is not None:
+            self.btn_remind.setText("⏰ 已设")
+            self.btn_remind.setToolTip(
+                f"提醒时间：{format_remind_full(note.remind_at)}（点击修改或清除）"
+            )
+        else:
+            self.btn_remind.setText("⏰ 提醒")
+            self.btn_remind.setToolTip("设置或清除定时提醒")
+
+    def _on_edit_reminder(self) -> None:
+        if self._current_note_id is None:
+            return
+        self.flush_pending_save()
+        note = self.db.get_note(self._current_note_id)
+        if note is None:
+            return
+        dlg = ReminderPickerDialog(note.remind_at, note.title, self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        updated: Optional[NoteItem] = None
+        if dlg.result_action == "set" and dlg.selected_timestamp_ms is not None:
+            updated = self.db.update_note(note.id, remind_at=dlg.selected_timestamp_ms)
+            if updated is not None:
+                self.toast_requested.emit(
+                    f"⏰ 已设置提醒：{format_remind_short(dlg.selected_timestamp_ms)}"
+                )
+        elif dlg.result_action == "clear":
+            updated = self.db.update_note(note.id, clear_remind=True)
+            if updated is not None:
+                self.toast_requested.emit("已清除便签提醒")
+        if updated is not None:
+            self.refresh_note_by_id(updated.id, stop_flash=True)
+
+    def refresh_note_by_id(self, note_id: int, *, stop_flash: bool = False) -> None:
+        fresh = self.db.get_note(note_id)
+        if fresh is None:
+            return
+        self._notes_by_id[note_id] = fresh
+        self._update_list_item_label(fresh)
+        if self._current_note_id == note_id:
+            self._update_remind_controls(fresh)
+            if fresh.remind_at is not None:
+                self.save_status_label.setText(
+                    f"已自动保存 · ⏰ {format_remind_short(fresh.remind_at)}"
+                )
+            else:
+                self.save_status_label.setText("已自动保存")
+        fw = self._floating_windows.get(note_id)
+        if fw is not None:
+            if stop_flash:
+                fw.stop_alert_flash()
+            fw.refresh_from_db()
+
+    def flash_floating_note(self, note_id: int) -> bool:
+        fw = self._floating_windows.get(note_id)
+        if fw is None:
+            return False
+        fw.start_alert_flash()
+        return True
+
+    def stop_flash_floating_note(self, note_id: int) -> None:
+        fw = self._floating_windows.get(note_id)
+        if fw is not None:
+            fw.stop_alert_flash()
+
+    def open_or_focus_floating_note(self, note_id: int) -> Optional[FloatingNoteWindow]:
+        note = self.db.get_note(note_id)
+        if note is None:
+            return None
+        already_open = note.id in self._floating_windows
+        fw = self._open_floating_window(note)
+        if not already_open:
+            self.save_floating_session()
+        return fw
+
     def _update_list_item_label(self, note: NoteItem) -> None:
         icon = "☑️" if note.note_type == "todo" else "📝"
         pin_prefix = "📌 " if note.is_pinned else ""
+        remind_prefix = "⏰ " if note.remind_at is not None else ""
         title = note.title.strip() or (note.content.splitlines()[0][:20] if note.content.strip() else "未命名便签")
         for idx in range(self.note_list.count()):
             item = self.note_list.item(idx)
             if int(item.data(Qt.ItemDataRole.UserRole)) == note.id:
-                item.setText(f"{pin_prefix}{icon} {title}")
+                item.setText(f"{pin_prefix}{remind_prefix}{icon} {title}")
                 break
 
     def _toggle_note_mode(self) -> None:
@@ -336,6 +442,51 @@ class NotesTab(QWidget):
             self.refresh(select_first=False)
             self.toast_requested.emit("📌 已置顶便签" if updated.is_pinned else "已取消置顶")
 
+    def floating_note_count(self) -> int:
+        return len(self._floating_windows)
+
+    def save_floating_session(self) -> None:
+        states = [fw.export_session_state() for fw in self._floating_windows.values()]
+        self.db.set_setting("floating_notes_session", json.dumps(states, ensure_ascii=False))
+
+    def _schedule_session_save(self) -> None:
+        if not self._preserving_session:
+            self._session_save_timer.start()
+
+    def _open_floating_window(
+        self,
+        note: NoteItem,
+        state: Optional[dict] = None,
+    ) -> FloatingNoteWindow:
+        existing = self._floating_windows.get(note.id)
+        if existing is not None:
+            existing.refresh_from_db()
+            if state is not None:
+                target_pos = existing.apply_session_state(state)
+                existing.show()
+                if not QGuiApplication.platformName().lower().startswith("wayland"):
+                    existing.move(*target_pos)
+            else:
+                existing.show()
+            existing.raise_()
+            existing.activateWindow()
+            return existing
+
+        fw = FloatingNoteWindow(self.db, note)
+        fw.note_updated.connect(self._on_floating_note_updated)
+        fw.window_closed.connect(self._on_floating_window_closed)
+        fw.geometry_changed.connect(self._schedule_session_save)
+
+        target_pos: Optional[tuple[int, int]] = None
+        if state is not None:
+            target_pos = fw.apply_session_state(state)
+
+        self._floating_windows[note.id] = fw
+        fw.show()
+        if target_pos is not None and not QGuiApplication.platformName().lower().startswith("wayland"):
+            fw.move(*target_pos)
+        return fw
+
     def _popout_current_note(self) -> None:
         if self._current_note_id is None:
             return
@@ -346,20 +497,37 @@ class NotesTab(QWidget):
         if note is None:
             return
 
-        existing = self._floating_windows.get(note.id)
-        if existing is not None:
-            existing.refresh_from_db()
-            existing.show()
-            existing.raise_()
-            existing.activateWindow()
-            return
+        already_open = note.id in self._floating_windows
+        self._open_floating_window(note)
+        if not already_open:
+            self.save_floating_session()
+            self.toast_requested.emit("✓ 已拆出独立桌面悬浮便签")
 
-        fw = FloatingNoteWindow(self.db, note)
-        fw.note_updated.connect(self._on_floating_note_updated)
-        fw.window_closed.connect(self._on_floating_window_closed)
-        self._floating_windows[note.id] = fw
-        fw.show()
-        self.toast_requested.emit("✓ 已拆出独立桌面悬浮便签")
+    def restore_floating_session(self) -> int:
+        raw = self.db.get_setting("floating_notes_session", "")
+        if not raw:
+            return 0
+        try:
+            items = json.loads(raw)
+        except (TypeError, ValueError):
+            return 0
+        if not isinstance(items, list):
+            return 0
+
+        restored = 0
+        for state in items:
+            if not isinstance(state, dict):
+                continue
+            try:
+                note_id = int(state.get("note_id"))
+            except (TypeError, ValueError):
+                continue
+            note = self.db.get_note(note_id)
+            if note is None:
+                continue
+            self._open_floating_window(note, state=state)
+            restored += 1
+        return restored
 
     def _on_floating_note_updated(self, note_id: int) -> None:
         fresh = self.db.get_note(note_id)
@@ -372,6 +540,8 @@ class NotesTab(QWidget):
 
     def _on_floating_window_closed(self, note_id: int) -> None:
         self._floating_windows.pop(note_id, None)
+        if not self._preserving_session:
+            self.save_floating_session()
 
     def _delete_current_note(self) -> None:
         if self._current_note_id is None:
@@ -389,6 +559,7 @@ class NotesTab(QWidget):
         fw = self._floating_windows.pop(nid, None)
         if fw is not None:
             fw.close()
+            self.save_floating_session()
         self.db.delete_note(nid)
         self._current_note_id = None
         self.refresh(select_first=True)
@@ -399,10 +570,18 @@ class NotesTab(QWidget):
             self._save_timer.stop()
             self._persist_current_note()
 
-    def close_all_floating(self) -> None:
-        for fw in list(self._floating_windows.values()):
-            try:
-                fw.close()
-            except Exception:
-                pass
-        self._floating_windows.clear()
+    def close_all_floating(self, *, preserve_session: bool = False) -> None:
+        if preserve_session:
+            self._session_save_timer.stop()
+            self.save_floating_session()
+            self._preserving_session = True
+        try:
+            for fw in list(self._floating_windows.values()):
+                try:
+                    fw.close()
+                except Exception:
+                    pass
+            self._floating_windows.clear()
+        finally:
+            if preserve_session:
+                self._preserving_session = False

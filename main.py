@@ -95,7 +95,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     from PySide6.QtCore import QCoreApplication, Qt, QTimer
     from PySide6.QtNetwork import QLocalServer
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QMessageBox
 
     if args.software:
         QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_UseSoftwareOpenGL, True)
@@ -135,6 +135,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     adapter = create_platform_adapter(app)
     window = MainWindow(app, db, clipboard_manager, adapter)
     tray = TrayManager(app)
+    window.set_tray_icon(tray.tray)
 
     # Wire tray <-> window <-> platform adapter
     window.on_pause_state_changed = tray.set_paused_state  # type: ignore[attr-defined]
@@ -151,7 +152,43 @@ def main(argv: Optional[List[str]] = None) -> int:
         db.close()
         app.quit()
 
-    tray.quit_requested.connect(_quit_app)
+    _confirming_quit = False
+
+    def _request_user_quit() -> None:
+        nonlocal _confirming_quit
+        if _confirming_quit:
+            return
+        _confirming_quit = True
+        try:
+            count = window.notes_tab.floating_note_count()
+            parent = (
+                window
+                if window.isVisible() and not window._is_edge_hidden
+                else None
+            )
+            box = QMessageBox(parent)
+            box.setWindowTitle("确认退出")
+            box.setIcon(QMessageBox.Icon.Question)
+            box.setWindowFlags(box.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
+            if count > 0:
+                msg = (
+                    f"当前桌面有 {count} 张便签。\n"
+                    "程序关闭后，桌面便签将会消失（下次启动会自动恢复到原位置），是否退出程序？"
+                )
+            else:
+                msg = "程序关闭后，桌面便签将会消失（下次启动会自动恢复到原位置），是否退出程序？"
+            box.setText(msg)
+            btn_quit = box.addButton("退出程序", QMessageBox.ButtonRole.AcceptRole)
+            btn_cancel = box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+            box.setDefaultButton(btn_cancel)
+            box.setEscapeButton(btn_cancel)
+            box.exec()
+            if box.clickedButton() is btn_quit:
+                _quit_app()
+        finally:
+            _confirming_quit = False
+
+    tray.quit_requested.connect(_request_user_quit)
     app.aboutToQuit.connect(adapter.cleanup)
 
     # Handle incoming single-instance IPC commands
@@ -199,6 +236,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     tray.show()
     if not args.minimized:
         window.show()
+    QTimer.singleShot(0, window.restore_floating_notes)
 
     # Allow clean Ctrl+C shutdown from terminal
     signal.signal(signal.SIGINT, lambda *_: _quit_app())

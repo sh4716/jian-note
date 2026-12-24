@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import Optional
+from typing import Dict, Optional
 
 from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, QRect, Qt, QTimer
 from PySide6.QtGui import QCursor, QGuiApplication, QMouseEvent
@@ -21,9 +21,10 @@ from PySide6.QtWidgets import (
 
 from core.app_info import APP_DISPLAY_NAME
 from core.clipboard_manager import ClipboardManager
-from core.database import Database
+from core.database import Database, now_ms
 from platform_adapter.base import PlatformAdapter
 from ui.icons import create_app_icon
+from ui.reminder_dialogs import ReminderAlertDialog, summarize_note_for_alert
 from ui.tabs.clipboard_tab import ClipboardTab
 from ui.tabs.notes_tab import NotesTab
 from ui.tabs.settings_dialog import SettingsDialog
@@ -53,6 +54,9 @@ class MainWindow(QWidget):
         self.clipboard_manager = clipboard_manager
         self.adapter = adapter
         self._force_quit = False
+        self.tray_icon = None
+        self._notified_reminders: Dict[int, int] = {}
+        self._active_alert_dialogs: Dict[int, ReminderAlertDialog] = {}
 
         # Drag / resize state
         self._drag_offset: Optional[QPoint] = None
@@ -99,12 +103,21 @@ class MainWindow(QWidget):
         if db.get_bool_setting("always_on_top", False):
             flags |= Qt.WindowType.WindowStaysOnTopHint
         self.setWindowFlags(flags)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAutoFillBackground(False)
 
         self._build_ui()
         self.toast = ToastOverlay(self)
         self.setWindowOpacity(self._user_opacity)
         self._restore_window_geometry()
         self._connect_signals()
+
+        # Periodic offline reminder checker (5s interval + startup catch-up after 1.5s)
+        self._reminder_timer = QTimer(self)
+        self._reminder_timer.setInterval(5000)
+        self._reminder_timer.timeout.connect(self.check_due_reminders)
+        self._reminder_timer.start()
+        QTimer.singleShot(1500, self, self.check_due_reminders)
 
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
@@ -391,11 +404,97 @@ class MainWindow(QWidget):
         else:
             self.hide_to_tray()
 
+    def set_tray_icon(self, tray_icon) -> None:
+        self.tray_icon = tray_icon
+
+    # ------------------------------------------------------------------
+    # Offline scheduled reminder polling & alert dispatch
+    # ------------------------------------------------------------------
+    def check_due_reminders(self, now_ts_ms: Optional[int] = None) -> int:
+        """Check SQLite for due note reminders, notify once per (note_id, remind_at)."""
+        due_notes = self.db.list_due_reminders(now_ts_ms=now_ts_ms)
+        triggered = 0
+        for note in due_notes:
+            if note.remind_at is None:
+                continue
+            if self._notified_reminders.get(note.id) == note.remind_at:
+                continue
+
+            self._notified_reminders[note.id] = note.remind_at
+            triggered += 1
+
+            title = note.title.strip() or "未命名便签"
+            self.adapter.window_helper.send_notification(
+                f"⏰ 便签提醒：{title}",
+                summarize_note_for_alert(note),
+                tray_icon=self.tray_icon,
+            )
+
+            # Flash open desktop sticky note immediately if popped out
+            self.notes_tab.flash_floating_note(note.id)
+
+            # Show non-blocking top-most reminder dialog
+            old_dlg = self._active_alert_dialogs.pop(note.id, None)
+            if old_dlg is not None:
+                try:
+                    old_dlg.close()
+                except Exception:
+                    pass
+
+            dlg = ReminderAlertDialog(
+                note,
+                parent=None,
+                cascade_index=len(self._active_alert_dialogs),
+            )
+            dlg.acknowledge_requested.connect(self._on_reminder_acknowledge)
+            dlg.snooze_requested.connect(self._on_reminder_snooze)
+            dlg.open_note_requested.connect(self._on_reminder_open_note)
+            dlg.destroyed.connect(
+                lambda _obj=None, nid=note.id, ref=dlg: self._cleanup_alert_dialog(nid, ref)
+            )
+            self._active_alert_dialogs[note.id] = dlg
+            dlg.show()
+            dlg.raise_()
+
+        return triggered
+
+    def _cleanup_alert_dialog(self, note_id: int, ref: ReminderAlertDialog) -> None:
+        if self._active_alert_dialogs.get(note_id) is ref:
+            self._active_alert_dialogs.pop(note_id, None)
+
+    def _on_reminder_acknowledge(self, note_id: int) -> None:
+        self.db.update_note(note_id, clear_remind=True)
+        self._notified_reminders.pop(note_id, None)
+        self.notes_tab.stop_flash_floating_note(note_id)
+        self.notes_tab.refresh_note_by_id(note_id)
+
+    def _on_reminder_snooze(self, note_id: int, minutes: int) -> None:
+        new_ts = now_ms() + minutes * 60 * 1000
+        self.db.update_note(note_id, remind_at=new_ts)
+        self._notified_reminders.pop(note_id, None)
+        self.notes_tab.stop_flash_floating_note(note_id)
+        self.notes_tab.refresh_note_by_id(note_id)
+        self.show_toast(f"⏰ 已顺延 {minutes} 分钟后提醒")
+
+    def _on_reminder_open_note(self, note_id: int) -> None:
+        self.notes_tab.stop_flash_floating_note(note_id)
+        self.notes_tab.open_or_focus_floating_note(note_id)
+
+    def restore_floating_notes(self) -> int:
+        return self.notes_tab.restore_floating_session()
+
     def prepare_for_quit(self) -> None:
         self._force_quit = True
         self._edge_hide_timer.stop()
+        self._reminder_timer.stop()
+        for dlg in list(self._active_alert_dialogs.values()):
+            try:
+                dlg.close()
+            except Exception:
+                pass
+        self._active_alert_dialogs.clear()
         self.notes_tab.flush_pending_save()
-        self.notes_tab.close_all_floating()
+        self.notes_tab.close_all_floating(preserve_session=True)
         self._save_window_geometry()
 
     def closeEvent(self, event) -> None:  # noqa: N802
