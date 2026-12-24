@@ -1,0 +1,33 @@
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Build & packaging outputs
+dist/
+build/
+*.tar.gz
+*.deb
+*.zip
+
+# Local runtime data & databases
+*.db
+*.db-wal
+*.db-shm
+data/
+images/
+
+# IDE & OS metadata
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

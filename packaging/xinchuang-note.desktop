@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=信创便签
+Name[en]=Xinchuang Note
+GenericName=桌面便签与剪贴板工具
+Comment=跨平台信创纯离线桌面便签、剪贴板历史与公文洗稿效率工具
+Exec=/opt/xinchuang-note/launch.sh %u
+Icon=/opt/xinchuang-note/xinchuang-note.svg
+Terminal=false
+Categories=Office;Utility;
+Keywords=clipboard;note;todo;便签;剪贴板;公文洗稿;
+StartupNotify=false
+X-GNOME-Autostart-enabled=true
