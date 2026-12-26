@@ -96,6 +96,10 @@ WLR_BACKENDS=x11 WLR_RENDERER=pixman sway -c /dev/null
     └── ui/                              # Iced 0.14 多窗口界面、悬浮便签、弹窗与主题配色
 ```
 
-## 开源协议
+## 开源协议与署名要求
 
-[MIT License](https://github.com/sh4716/xinchuang-note)
+本项目采用 **[MIT License](LICENSE)** 开源，版权归 **老沈 (sh4716)** 所有（[https://github.com/sh4716/xinchuang-note](https://github.com/sh4716/xinchuang-note)）。
+
+- 允许个人与商业用途的免费使用、复制、修改、合并、发布与再分发；
+- **必须署名**：依据 MIT 协议要求，任何源码复用、二次修改或二进制分发均**必须完整保留原作者版权声明（`Copyright (c) 2026 老沈 (sh4716)`）及 [LICENSE](LICENSE) 许可文本**；
+- 第三方开源依赖的完整许可与版权归属清单见 [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt)。
