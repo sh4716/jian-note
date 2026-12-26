@@ -1,28 +1,29 @@
-# Virtual environments
-.venv/
-venv/
-env/
+# Rust build artifacts
+/target/
+**/*.rs.bk
+*.pdb
 
-# Python caches
-__pycache__/
-*.py[cod]
-*$py.class
-*.egg-info/
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-
-# Build & packaging outputs
+# Packaging & release outputs
 dist/
 build/
+*.exe
 *.tar.gz
 *.deb
 *.zip
 
-# Local runtime data & databases
+# Python packaging helper env & caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+
+# Local runtime data, databases & logs
 *.db
 *.db-wal
 *.db-shm
+*.log
+*.log.*
 data/
 images/
 

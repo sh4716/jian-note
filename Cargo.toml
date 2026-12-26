@@ -1,0 +1,97 @@
+[package]
+name = "xinchuang-note"
+version = "1.0.0"
+edition = "2024"
+description = "跨平台信创桌面便签与剪贴板效率工具（纯离线、零依赖、X11/Wayland双模）"
+license = "MIT"
+
+[[bin]]
+name = "xinchuang-note"
+path = "src/main.rs"
+
+[dependencies]
+# Pure-Rust GUI with tiny-skia CPU software rendering (NO wgpu/OpenGL/Vulkan/GPU driver deps!)
+iced = { version = "0.14", default-features = false, features = [
+    "tiny-skia",
+    "crisp",
+    "web-colors",
+    "advanced-shaping",
+    "tokio",
+    "image-without-codecs",
+    "svg",
+    "advanced",
+    "x11",
+    "wayland",
+] }
+
+# Async runtime & concurrency
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "macros"] }
+
+# Bundled static SQLite (zero host libsqlite3.so dependency, online WAL-safe backup)
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "backup"] }
+
+# CLI argument parsing
+clap = { version = "4", features = ["derive"] }
+
+# Serialization & data helpers
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["clock"] }
+sha2 = "0.10"
+regex = "1"
+rust_decimal = { version = "1", default-features = false, features = ["std"] }
+
+# Pure-Rust ZIP archive (deflate via zlib-rs, zero C zlib dependency)
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs", "time"] }
+
+# Pure-Rust image codecs (PNG/JPEG/GIF/BMP/ICO/WebP)
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "ico", "webp"] }
+
+# File dialog (Linux uses pure-Rust xdg-portal, zero GTK; Windows uses Win32 IFileDialog)
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "wayland"] }
+
+# Temp dirs & utilities
+tempfile = "3"
+thiserror = "2"
+hex = "0.4"
+fontdb = "0.23"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+# Native Win32 clipboard, RegisterHotKey, SendInput, Named Pipe, workarea, cursor
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_Storage_FileSystem",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Graphics_Gdi",
+] }
+tray-icon = { version = "0.29", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Pure-Rust X11 wire protocol (zero libX11.so / libxcb.so / libXtst.so link deps!)
+x11rb = { version = "0.14", features = ["xfixes", "xtest", "randr", "shape"] }
+
+# Pure-Rust Wayland wire protocol (zero libwayland-client.so link deps!)
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+
+# Pure-Rust StatusNotifierItem tray & D-Bus notifications/portals (zero GTK / libdbus!)
+ksni = { version = "0.4", default-features = false, features = ["blocking", "tokio"] }
+zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
+libc = "0.2"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
