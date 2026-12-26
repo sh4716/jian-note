@@ -1,4 +1,4 @@
-//! Multi-window `iced::daemon` application orchestrator for xinchuang-note (Rust edition).
+//! Multi-window `iced::daemon` application orchestrator for jian-note (Rust edition).
 
 pub mod clipboard_tab;
 pub mod dialogs;

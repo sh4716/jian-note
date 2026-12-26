@@ -46,7 +46,7 @@ use wayland_protocols_wlr::data_control::v1::client::{
 /// Private MIME marker attached to every selection we publish so our own Wayland
 /// data-control watcher recognizes self-originated selections immediately and never
 /// calls `offer.receive()` on itself (preventing self-trigger loops & event-loop deadlock).
-const SELF_MARKER_MIME: &str = "application/x-xinchuang-note-internal";
+const SELF_MARKER_MIME: &str = "application/x-jian-note-internal";
 
 /// Standard password-manager / secret clipboard MIME hints (KeePassXC, Firefox, Chrome, KDE).
 fn has_password_manager_hint(mimes: &[String]) -> bool {

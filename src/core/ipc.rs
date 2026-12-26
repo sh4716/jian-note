@@ -1,6 +1,6 @@
 //! Pure-local single-instance IPC (zero network/TCP sockets):
 //! - Linux: Unix Domain Socket ($XDG_RUNTIME_DIR or /tmp)
-//! - Windows: Win32 Named Pipe (\\.\pipe\xinchuang-note-ipc-<hash>)
+//! - Windows: Win32 Named Pipe (\\.\pipe\jian-note-ipc-<hash>)
 
 use crate::core::app_info::normalize_path;
 use sha2::{Digest, Sha256};
@@ -45,7 +45,7 @@ pub fn build_ipc_server_name(data_dir: &Path) -> String {
     let mut h = Sha256::new();
     h.update(format!("{user}:{}", resolved.display()).as_bytes());
     let digest = hex::encode(h.finalize());
-    format!("xinchuang-note-ipc-{}", &digest[..12])
+    format!("jian-note-ipc-{}", &digest[..12])
 }
 
 // =========================================================================

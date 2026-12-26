@@ -1,14 +1,14 @@
 THIRD-PARTY OPEN SOURCE SOFTWARE LICENSES AND NOTICES
 =====================================================
 
-Project   : 剪笺 (xinchuang-note)
-Copyright : Copyright (c) 2026 老沈 (sh4716) <https://github.com/sh4716/xinchuang-note>
+Project   : 剪笺 (jian-note)
+Copyright : Copyright (c) 2026 老沈 (sh4716) <https://github.com/sh4716/jian-note>
 License   : MIT License (see LICENSE)
 
 This software incorporates open-source Rust crates and bundled SQLite (Public Domain).
 Where a crate is dual- or multi-licensed (for example, 'MIT OR Apache-2.0',
 'Apache-2.0 OR GPL-2.0-only', or 'MIT OR Apache-2.0 OR LGPL-2.1-or-later'),
-xinchuang-note elects a permissive license (MIT or Apache-2.0).
+jian-note elects a permissive license (MIT or Apache-2.0).
 
 Total active third-party crates across Windows x86_64 & Linux ARM64/x86_64: 342
 

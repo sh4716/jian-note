@@ -242,7 +242,7 @@ pub fn create_platform_backend(
     }
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
-        compile_error!("Unsupported target OS; xinchuang-note targets Windows and Linux.");
+        compile_error!("Unsupported target OS; jian-note targets Windows and Linux.");
     }
 }
 

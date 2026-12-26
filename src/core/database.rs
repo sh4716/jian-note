@@ -1,4 +1,4 @@
-//! SQLite database management and CRUD layer for xinchuang-note.
+//! SQLite database management and CRUD layer for jian-note.
 //! 100% schema-compatible with the Python/PySide6 xinchuang_note.db format.
 
 use crate::core::app_info::{

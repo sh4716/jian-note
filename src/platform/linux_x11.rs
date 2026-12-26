@@ -82,7 +82,7 @@ impl Atoms {
             image_bmp: g(b"image/bmp")?,
             image_jpeg: g(b"image/jpeg")?,
             incr: g(b"INCR")?,
-            prop: g(b"XINCHUANG_CLIP_PROP")?,
+            prop: g(b"JIAN_NOTE_CLIP_PROP")?,
             clipboard_manager: g(b"CLIPBOARD_MANAGER")?,
             save_targets: g(b"SAVE_TARGETS")?,
             password_hint: g(b"x-kde-passwordManagerHint")?,
@@ -1163,7 +1163,7 @@ fn is_external_x11_window(
         if low.split('\0').any(|tok| {
             matches!(
                 tok.trim(),
-                "xinchuang-note"
+                "jian-note" | "xinchuang-note"
                     | "ukui-panel"
                     | "peony-qt-desktop"
                     | "ukui-sidebar"
@@ -1244,7 +1244,7 @@ fn get_x11_server_timestamp(conn: &RustConnection, root: Window) -> u32 {
         return x11rb::CURRENT_TIME;
     }
     let prop_atom = conn
-        .intern_atom(false, b"XINCHUANG_TS_PROP")
+        .intern_atom(false, b"JIAN_NOTE_TS_PROP")
         .ok()
         .and_then(|c| c.reply().ok())
         .map(|r| r.atom)

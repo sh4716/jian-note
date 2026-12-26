@@ -1,4 +1,4 @@
-//! Build script: embeds multi-size `.ico` icon & Win32 VERSIONINFO metadata into `xinchuang-note.exe`
+//! Build script: embeds multi-size `.ico` icon & Win32 VERSIONINFO metadata into `jian-note.exe`
 //! on Windows targets (zero external crates; completely skipped when cross-compiling for Linux).
 
 use std::env;
@@ -27,8 +27,8 @@ fn main() {
     };
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
-    let rc_file = out_dir.join("xinchuang_note_app.rc");
-    let res_file = out_dir.join("xinchuang_note_app.res");
+    let rc_file = out_dir.join("jian_note_app.rc");
+    let res_file = out_dir.join("jian_note_app.res");
 
     let ico_escaped = ico_path.to_string_lossy().replace('\\', "\\\\");
     let rc_content = format!(
@@ -50,9 +50,9 @@ fn main() {
                      VALUE \"CompanyName\", \"老沈折腾记\"\r\n\
                      VALUE \"FileDescription\", \"剪笺 - 纯离线桌面剪贴板、悬浮便签与公文工具箱\"\r\n\
                      VALUE \"FileVersion\", \"1.0.0.0\"\r\n\
-                     VALUE \"InternalName\", \"xinchuang-note\"\r\n\
-                     VALUE \"LegalCopyright\", \"MIT License\"\r\n\
-                     VALUE \"OriginalFilename\", \"xinchuang-note.exe\"\r\n\
+                     VALUE \"InternalName\", \"jian-note\"\r\n\
+                     VALUE \"LegalCopyright\", \"Copyright (c) 2026 老沈 (sh4716) - MIT License\"\r\n\
+                     VALUE \"OriginalFilename\", \"jian-note.exe\"\r\n\
                      VALUE \"ProductName\", \"剪笺\"\r\n\
                      VALUE \"ProductVersion\", \"1.0.0\"\r\n\
                  END\r\n\

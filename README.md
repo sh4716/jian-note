@@ -1,4 +1,4 @@
-# 剪笺 (`xinchuang-note`)
+# 剪笺 (`jian-note`)
 
 一款专为 **信创办公环境（银河麒麟 KylinOS V10/V11、统信 UOS 1043/1060/1070/V25、openKylin）** 及 **Windows 桌面** 打造的纯离线、零依赖桌面便签与剪贴板效率工具。
 
@@ -16,7 +16,7 @@
 ### 2. X11 与 Wayland 双模架构
 - **Linux Wayland 原生后台剪贴板监听（无需外挂 `wl-paste`）**：
   - 自动按优先级探测：`ext-data-control-v1` → `zwlr-data-control-v1` → `wl-paste --watch` → XWayland `XFixes` 桥接 → 显式降级横幅 + 窗口激活同步。
-  - 独立线程异步读取管道（2.5s 超时 + 32MB 上限），写入时托管常驻 `data-control` source 并附带私有 MIME `application/x-xinchuang-note-internal` 防止自触发死锁；支持过滤常见密码管理器隐私剪贴板标记。
+  - 独立线程异步读取管道（2.5s 超时 + 32MB 上限），写入时托管常驻 `data-control` source 并附带私有 MIME `application/x-jian-note-internal` 防止自触发死锁；支持过滤常见密码管理器隐私剪贴板标记。
 - **Windows / Linux X11 完整桌面体验**：
   - **贴边自动缩进（主窗口 & 独立悬浮便签）**：拖至左/右/顶部边缘自动贴齐（禁用系统半屏/全屏吸边），焦点在窗口上保持展开，失焦且鼠标移开后自动缩回 10px 圆角彩色窄条，鼠标悬停自动滑出。
   - **独立悬浮便签不占任务栏**：Windows 下使用 `WS_EX_TOOLWINDOW`、Linux X11 下在窗口映射前提交 `_NET_WM_WINDOW_TYPE_UTILITY` + `_NET_WM_STATE_SKIP_TASKBAR`，任务栏不堆叠多余图标。
@@ -41,10 +41,10 @@ cargo test
 cargo run --release
 
 # 常用命令行参数
-xinchuang-note --toggle                  # 单实例唤醒 / 隐藏主窗口（Wayland 可绑定系统快捷键）
-xinchuang-note --minimized               # 启动后直接驻留系统托盘
-xinchuang-note --data-dir /path/to/data  # 指定独立数据目录
-xinchuang-note --version
+jian-note --toggle                  # 单实例唤醒 / 隐藏主窗口（Wayland 可绑定系统快捷键）
+jian-note --minimized               # 启动后直接驻留系统托盘
+jian-note --data-dir /path/to/data  # 指定独立数据目录
+jian-note --version
 ```
 
 ---
@@ -55,7 +55,7 @@ xinchuang-note --version
 需安装 Rust 工具链与 Windows SDK（`rc.exe` 用于嵌入 `.ico` 应用图标与版本元信息）：
 ```powershell
 python packaging/build_windows_release.py
-# 输出：dist/xinchuang-note.exe 与 dist/xinchuang-note-rs-1.0.0-windows-x86_64.zip
+# 输出：dist/jian-note.exe 与 dist/jian-note-1.0.0-windows-x86_64.zip
 ```
 
 ### Linux 信创单文件打包（ARM64 / x86_64，锁定 GLIBC 2.17）
@@ -75,7 +75,7 @@ python3 packaging/build_rust_linux.py --arch x86_64 --glibc-target 2.17 --max-gl
 ```bash
 # 方案 A：使用 labwc 嵌套测试
 WLR_BACKENDS=x11 WLR_RENDERER=pixman labwc -s \
-  "sh -c 'sleep 1; XDG_SESSION_TYPE=wayland ./xinchuang-note & sleep 2; echo 测试Wayland后台监听_$(date +%s) | wl-copy'"
+  "sh -c 'sleep 1; XDG_SESSION_TYPE=wayland ./jian-note & sleep 2; echo 测试Wayland后台监听_$(date +%s) | wl-copy'"
 
 # 方案 B：使用 sway 嵌套测试
 WLR_BACKENDS=x11 WLR_RENDERER=pixman sway -c /dev/null
@@ -98,7 +98,7 @@ WLR_BACKENDS=x11 WLR_RENDERER=pixman sway -c /dev/null
 
 ## 开源协议与署名要求
 
-本项目采用 **[MIT License](LICENSE)** 开源，版权归 **老沈 (sh4716)** 所有（[https://github.com/sh4716/xinchuang-note](https://github.com/sh4716/xinchuang-note)）。
+本项目采用 **[MIT License](LICENSE)** 开源，版权归 **老沈 (sh4716)** 所有（[https://github.com/sh4716/jian-note](https://github.com/sh4716/jian-note)）。
 
 - 允许个人与商业用途的免费使用、复制、修改、合并、发布与再分发；
 - **必须署名**：依据 MIT 协议要求，任何源码复用、二次修改或二进制分发均**必须完整保留原作者版权声明（`Copyright (c) 2026 老沈 (sh4716)`）及 [LICENSE](LICENSE) 许可文本**；

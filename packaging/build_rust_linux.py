@@ -3,7 +3,7 @@ Linux ARM64 / x86_64 Single-Binary Rust Packager & Strict ELF Auditor.
 
 Produces:
   1. Portable green archive `.tar.gz` (single stripped ELF + SVG icon + optional QR asset)
-  2. Zero-dependency shell `.deb` installing to `/opt/xinchuang-note/` (empty Depends, NO launch.sh!)
+  2. Zero-dependency shell `.deb` installing to `/opt/jian-note/` (empty Depends, NO launch.sh!)
 
 Key Xinchuang guarantees enforced by the built-in ELF release gate:
   - Target architecture matches `aarch64` or `x86_64`
@@ -31,7 +31,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
-APP_NAME = "xinchuang-note"
+APP_NAME = "jian-note"
 APP_DISPLAY_NAME = "剪笺"
 APP_VERSION = "1.0.0"
 
@@ -331,7 +331,7 @@ def build_tar_and_deb(bundle_dir: Path, out_dir: Path, arch: str) -> Tuple[Path,
     mtime = int(time.time())
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    tar_path = out_dir / f"{APP_NAME}-rs-{APP_VERSION}-linux-{arch}.tar.gz"
+    tar_path = out_dir / f"{APP_NAME}-{APP_VERSION}-linux-{arch}.tar.gz"
     with tarfile.open(tar_path, "w:gz", compresslevel=6) as tf:
         tf.add(bundle_dir, arcname=APP_NAME)
 
@@ -345,7 +345,7 @@ def build_tar_and_deb(bundle_dir: Path, out_dir: Path, arch: str) -> Tuple[Path,
         f"Priority: optional\n"
         f"Architecture: {deb_arch}\n"
         f"Installed-Size: {installed_kb}\n"
-        f"Maintainer: Xinchuang Office Team <offline@local>\n"
+        f"Maintainer: 老沈 (sh4716) <https://github.com/sh4716/jian-note>\n"
         f"Description: {APP_DISPLAY_NAME} (Rust 原生单文件零依赖版)\n"
         f" 纯离线、零系统依赖、纯CPU软渲染，支持 UOS 1043/1060/1070 与银河麒麟 X11/Wayland。\n"
     ).encode("utf-8")
@@ -366,7 +366,7 @@ def build_tar_and_deb(bundle_dir: Path, out_dir: Path, arch: str) -> Tuple[Path,
             _normalize_tarinfo(ti)
             ctar.addfile(ti, io.BytesIO(content))
 
-    desktop_bytes = (SCRIPT_DIR / "xinchuang-note.desktop").read_text(encoding="utf-8").replace("\r\n", "\n").encode("utf-8")
+    desktop_bytes = (SCRIPT_DIR / "jian-note.desktop").read_text(encoding="utf-8").replace("\r\n", "\n").encode("utf-8")
 
     data_buf = io.BytesIO()
     with tarfile.open(fileobj=data_buf, mode="w:xz", format=tarfile.GNU_FORMAT, preset=6) as dtar:
@@ -418,7 +418,7 @@ def build_tar_and_deb(bundle_dir: Path, out_dir: Path, arch: str) -> Tuple[Path,
         _normalize_tarinfo(desk_ti)
         dtar.addfile(desk_ti, io.BytesIO(desktop_bytes))
 
-    deb_path = out_dir / f"{APP_NAME}-rs_{APP_VERSION}_{deb_arch}.deb"
+    deb_path = out_dir / f"{APP_NAME}_{APP_VERSION}_{deb_arch}.deb"
     with open(deb_path, "wb") as f:
         f.write(b"!<arch>\n")
         f.write(_ar_entry("debian-binary", b"2.0\n", mtime))
@@ -516,7 +516,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     out_dir = Path(args.output_dir).resolve()
-    bundle_dir = out_dir / f"{APP_NAME}-rs-{APP_VERSION}-linux-{args.arch}"
+    bundle_dir = out_dir / f"{APP_NAME}-{APP_VERSION}-linux-{args.arch}"
     if bundle_dir.exists():
         shutil.rmtree(bundle_dir)
     bundle_dir.mkdir(parents=True, exist_ok=True)
@@ -525,9 +525,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     shutil.copy2(bin_path, dst_bin)
     dst_bin.chmod(dst_bin.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
-    icon_src = RUST_ROOT / "packaging" / "xinchuang-note.svg"
+    icon_src = RUST_ROOT / "packaging" / "jian-note.svg"
     if icon_src.is_file():
-        shutil.copy2(icon_src, bundle_dir / "xinchuang-note.svg")
+        shutil.copy2(icon_src, bundle_dir / "jian-note.svg")
 
     assets_src = RUST_ROOT / "assets"
     if assets_src.is_dir():

@@ -1,5 +1,5 @@
 //! Lightweight rolling local diagnostic logger (strictly sanitized — NEVER logs user text/clipboard/notes).
-//! Rotates automatically at 1 MB into `xinchuang-note.log` + `xinchuang-note.log.1`.
+//! Rotates automatically at 1 MB into `jian-note.log` + `jian-note.log.1`.
 
 use chrono::Local;
 use std::fs::{self, OpenOptions};
@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 
 const MAX_LOG_BYTES: u64 = 1024 * 1024; // 1 MB
-const LOG_FILENAME: &str = "xinchuang-note.log";
+const LOG_FILENAME: &str = "jian-note.log";
 
 static LOG_DIR: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
 

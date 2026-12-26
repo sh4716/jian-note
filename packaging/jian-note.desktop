@@ -1,11 +1,11 @@
 [Desktop Entry]
 Type=Application
 Name=剪笺
-Name[en]=Xinchuang Note
+Name[en]=Jian Note
 GenericName=桌面便签与剪贴板工具
 Comment=剪笺 — 纯离线桌面便签、剪贴板历史与公文洗稿效率工具（Rust 原生零依赖版）
-Exec=/opt/xinchuang-note/xinchuang-note
-Icon=/opt/xinchuang-note/xinchuang-note.svg
+Exec=/opt/jian-note/jian-note
+Icon=/opt/jian-note/jian-note.svg
 Terminal=false
 Categories=Office;Utility;
 Keywords=clipboard;note;todo;便签;剪贴板;公文洗稿;

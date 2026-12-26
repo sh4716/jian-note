@@ -1,6 +1,6 @@
 //! Cross-platform login autostart management (`--minimized` tray startup):
-//! - Windows: HKCU\Software\Microsoft\Windows\CurrentVersion\Run\XinchuangNote (native Win32 Registry API)
-//! - Linux: ~/.config/autostart/xinchuang-note.desktop (XDG Autostart spec; works on Kylin UKUI & UOS DDE)
+//! - Windows: HKCU\Software\Microsoft\Windows\CurrentVersion\Run\JianNote (native Win32 Registry API)
+//! - Linux: ~/.config/autostart/jian-note.desktop (XDG Autostart spec; works on Kylin UKUI & UOS DDE)
 
 #[cfg(not(target_os = "windows"))]
 use crate::core::app_info::APP_DISPLAY_NAME;
@@ -30,7 +30,7 @@ mod imp {
     };
 
     const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-    const VALUE_NAME: &str = "XinchuangNote";
+    const VALUE_NAME: &str = "JianNote";
 
     fn to_wide_null(s: &str) -> Vec<u16> {
         OsStr::new(s)

@@ -6,16 +6,16 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const APP_NAME: &str = "xinchuang-note";
+pub const APP_NAME: &str = "jian-note";
 pub const APP_DISPLAY_NAME: &str = "剪笺";
 pub const APP_VERSION: &str = "1.0.0";
-pub const APP_ORG: &str = "XinchuangOffice";
+pub const APP_ORG: &str = "JianNote";
 pub const APP_AUTHOR: &str = "老沈";
 pub const APP_WECHAT_OA: &str = "老沈折腾记";
-pub const APP_HOMEPAGE: &str = "https://github.com/sh4716/xinchuang-note";
+pub const APP_HOMEPAGE: &str = "https://github.com/sh4716/jian-note";
 pub const APP_LICENSE: &str = "MIT";
 
-pub const DB_FILENAME: &str = "xinchuang_note.db";
+pub const DB_FILENAME: &str = "jian_note.db";
 pub const IMAGES_DIRNAME: &str = "images";
 pub const BOOTSTRAP_FILENAME: &str = "bootstrap.json";
 
@@ -179,7 +179,7 @@ pub fn resolve_data_dir(cli_override: Option<&str>) -> PathBuf {
     {
         return normalize_path(Path::new(cli.trim()));
     }
-    if let Ok(env_override) = env::var("XINCHUANG_NOTE_DATA_DIR")
+    if let Ok(env_override) = env::var("JIAN_NOTE_DATA_DIR").or_else(|_| env::var("XINCHUANG_NOTE_DATA_DIR"))
         && !env_override.trim().is_empty()
     {
         return normalize_path(Path::new(env_override.trim()));
