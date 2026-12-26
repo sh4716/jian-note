@@ -397,7 +397,7 @@ impl Database {
                 "INSERT INTO notes (title, content, note_type, theme_color, is_pinned, remind_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6)",
                 params![
-                    "欢迎使用信创便签",
+                    "欢迎使用剪笺",
                     "1. 复制文本、图片或文件后自动记录到「剪贴板」历史。\n\
                      2. 点击文本条目旁的「洗稿」按钮，一键清理 PDF/OFD 复制多余断行。\n\
                      3. 点击便签右上角「拆出」，可将单条便签独立悬浮在桌面。\n\

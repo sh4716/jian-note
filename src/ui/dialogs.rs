@@ -420,7 +420,7 @@ pub fn view_about<'a>(
         app_svg_icon(false, 52.0),
         column![
             text(format!("{APP_DISPLAY_NAME}  v{APP_VERSION}")).size(16),
-            text("纯离线 · 零联网 · 信创桌面便签与剪贴板效率工具")
+            text("纯离线 · 零联网 · 桌面剪贴板与悬浮便签效率工具")
                 .size(12)
                 .color(p.muted),
         ]

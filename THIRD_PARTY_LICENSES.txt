@@ -1,7 +1,7 @@
 THIRD-PARTY OPEN SOURCE SOFTWARE LICENSES AND NOTICES
 =====================================================
 
-Project   : 信创便签 (xinchuang-note)
+Project   : 剪笺 (xinchuang-note)
 Copyright : Copyright (c) 2026 老沈 (sh4716) <https://github.com/sh4716/xinchuang-note>
 License   : MIT License (see LICENSE)
 

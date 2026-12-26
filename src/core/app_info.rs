@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const APP_NAME: &str = "xinchuang-note";
-pub const APP_DISPLAY_NAME: &str = "信创便签";
+pub const APP_DISPLAY_NAME: &str = "剪笺";
 pub const APP_VERSION: &str = "1.0.0";
 pub const APP_ORG: &str = "XinchuangOffice";
 pub const APP_AUTHOR: &str = "老沈";

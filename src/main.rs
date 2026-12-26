@@ -1,4 +1,4 @@
-//! 信创便签 (xinchuang-note) — Rust Native Edition
+//! 剪笺 (xinchuang-note) — Rust Native Edition
 //! Pure-offline, zero-dependency, pure-CPU tiny-skia rendering, X11/Wayland dual-mode desktop tool.
 
 #![cfg_attr(
@@ -23,7 +23,7 @@ use tokio::sync::mpsc;
 #[derive(Parser, Debug)]
 #[command(
     name = "xinchuang-note",
-    about = "跨平台信创桌面便签与剪贴板效率工具（纯离线零联网，Rust 原生版）",
+    about = "剪笺 — 纯离线桌面剪贴板、悬浮便签与公文效率工具（Rust 原生零依赖版）",
     disable_version_flag = true
 )]
 struct CliArgs {

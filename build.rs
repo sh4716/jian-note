@@ -48,12 +48,12 @@ fn main() {
                  BLOCK \"080404b0\"\r\n\
                  BEGIN\r\n\
                      VALUE \"CompanyName\", \"老沈折腾记\"\r\n\
-                     VALUE \"FileDescription\", \"信创便签 - 纯离线桌面剪贴板、悬浮便签与公文工具箱\"\r\n\
+                     VALUE \"FileDescription\", \"剪笺 - 纯离线桌面剪贴板、悬浮便签与公文工具箱\"\r\n\
                      VALUE \"FileVersion\", \"1.0.0.0\"\r\n\
                      VALUE \"InternalName\", \"xinchuang-note\"\r\n\
                      VALUE \"LegalCopyright\", \"MIT License\"\r\n\
                      VALUE \"OriginalFilename\", \"xinchuang-note.exe\"\r\n\
-                     VALUE \"ProductName\", \"信创便签\"\r\n\
+                     VALUE \"ProductName\", \"剪笺\"\r\n\
                      VALUE \"ProductVersion\", \"1.0.0\"\r\n\
                  END\r\n\
              END\r\n\

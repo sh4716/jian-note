@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
 APP_NAME = "xinchuang-note"
-APP_DISPLAY_NAME = "信创便签"
+APP_DISPLAY_NAME = "剪笺"
 APP_VERSION = "1.0.0"
 
 SCRIPT_DIR = Path(__file__).resolve().parent

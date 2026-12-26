@@ -1,4 +1,4 @@
-# 信创便签 (`xinchuang-note`)
+# 剪笺 (`xinchuang-note`)
 
 一款专为 **信创办公环境（银河麒麟 KylinOS V10/V11、统信 UOS 1043/1060/1070/V25、openKylin）** 及 **Windows 桌面** 打造的纯离线、零依赖桌面便签与剪贴板效率工具。
 

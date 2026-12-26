@@ -2,7 +2,7 @@
 name = "xinchuang-note"
 version = "1.0.0"
 edition = "2024"
-description = "跨平台信创桌面便签与剪贴板效率工具（纯离线、零依赖、X11/Wayland双模）"
+description = "剪笺 — 纯离线、零依赖跨平台桌面剪贴板与悬浮便签效率工具（X11/Wayland/Windows）"
 license = "MIT"
 
 [[bin]]
