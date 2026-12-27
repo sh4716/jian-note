@@ -1,16 +1,277 @@
 //! Independent detached floating sticky-note window (full text, todo checklist, and single-todo card).
 
+use crate::core::app_info::NOTE_COLORS;
 use crate::ui::icons::ui_svg_icon;
 use crate::ui::messages::{FloatingKey, FloatingNoteRuntime, Message};
 use crate::ui::theme::{hex, is_dark_hex, parse_hex_color, transparent_btn_style, with_alpha};
 use iced::border::Radius;
 use iced::widget::{
     Column, Row, button, checkbox, column, container, mouse_area, row, scrollable, space, stack,
-    text, text_editor, text_input,
+    text, text_editor, text_input, tooltip,
 };
-use iced::{Alignment, Background, Border, Color, Element, Length, Shadow, Theme, window};
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Theme, Vector, window};
+use std::time::Duration;
 
 pub const FLOATING_OPACITIES: [f32; 3] = [1.0, 0.88, 0.72];
+
+fn floating_tooltip<'a>(
+    content: impl Into<Element<'a, Message>>,
+    tip: &'a str,
+    pos: tooltip::Position,
+) -> Element<'a, Message> {
+    tooltip(
+        content,
+        container(text(tip).size(11).color(hex(0xFAFAFA)))
+            .padding([3, 6])
+            .style(|_: &Theme| container::Style {
+                text_color: Some(hex(0xFAFAFA)),
+                background: Some(Background::Color(Color::from_rgba(0.09, 0.09, 0.11, 0.92))),
+                border: Border {
+                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.12),
+                    width: 0.5,
+                    radius: Radius::from(5.0),
+                },
+                shadow: Shadow {
+                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.22),
+                    offset: Vector::new(0.0, 2.0),
+                    blur_radius: 4.0,
+                },
+                snap: true,
+            }),
+        pos,
+    )
+    .gap(2.0)
+    .padding(3.0)
+    .delay(Duration::from_millis(350))
+    .into()
+}
+
+fn build_more_menu<'a>(
+    rt: &'a FloatingNoteRuntime,
+    key: FloatingKey,
+    dark: bool,
+    allow_alpha: bool,
+    compact: bool,
+) -> Element<'a, Message> {
+    let menu_bg = if dark {
+        Color::from_rgba(0.14, 0.16, 0.20, 0.98)
+    } else {
+        Color::from_rgba(1.0, 1.0, 1.0, 0.97)
+    };
+    let menu_fg = if dark { hex(0xF1F5F9) } else { hex(0x1E293B) };
+    let menu_fg_hex = if dark { "#F1F5F9" } else { "#1E293B" };
+    let menu_muted = if dark { hex(0x94A3B8) } else { hex(0x64748B) };
+    let menu_border = if dark {
+        hex(0x475569)
+    } else {
+        Color::from_rgba(0.0, 0.0, 0.0, 0.14)
+    };
+    let menu_hover = if dark {
+        Color::from_rgba(1.0, 1.0, 1.0, 0.10)
+    } else {
+        Color::from_rgba(0.0, 0.0, 0.0, 0.07)
+    };
+    let menu_active_bg = if dark {
+        Color::from_rgba(0.23, 0.51, 0.96, 0.25)
+    } else {
+        Color::from_rgba(0.85, 0.47, 0.02, 0.14)
+    };
+    let menu_active_fg = if dark { hex(0x93C5FD) } else { hex(0xB45309) };
+    let menu_active_border = if dark {
+        Color::from_rgba(0.38, 0.65, 0.98, 0.55)
+    } else {
+        Color::from_rgba(0.85, 0.47, 0.02, 0.42)
+    };
+    let menu_divider = if dark {
+        Color::from_rgba(1.0, 1.0, 1.0, 0.10)
+    } else {
+        Color::from_rgba(0.0, 0.0, 0.0, 0.09)
+    };
+    let swatch_sel_border = if dark { hex(0xF8FAFC) } else { hex(0x0F172A) };
+    let swatch_idle_border = if dark {
+        Color::from_rgba(1.0, 1.0, 1.0, 0.26)
+    } else {
+        Color::from_rgba(0.0, 0.0, 0.0, 0.22)
+    };
+    let shadow_col = if dark {
+        Color::from_rgba(0.0, 0.0, 0.0, 0.44)
+    } else {
+        Color::from_rgba(0.0, 0.0, 0.0, 0.18)
+    };
+
+    let item_pad: [u16; 2] = if compact { [3, 6] } else { [5, 6] };
+    let mut items = Column::new().spacing(if compact { 2 } else { 3 });
+
+    if rt.todo_item_index.is_none() && rt.note_type == "todo" {
+        items = items.push(
+            button(
+                row![
+                    ui_svg_icon("popout", menu_fg_hex, 13.0),
+                    text("拆出全部待办").size(12).color(menu_fg),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding(item_pad)
+            .style(transparent_btn_style(menu_fg, menu_hover, None))
+            .on_press(Message::FloatingSplitAll(rt.note_id)),
+        );
+    }
+
+    let mut remind_row = Row::new()
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .push(ui_svg_icon(
+            if rt.remind_at.is_some() {
+                "alarm_active"
+            } else {
+                "alarm"
+            },
+            menu_fg_hex,
+            13.0,
+        ))
+        .push(text("定时提醒").size(12).color(menu_fg))
+        .push(space::horizontal());
+    if rt.remind_at.is_some() {
+        remind_row = remind_row.push(text("已设").size(10.5).color(hex(0xEF4444)));
+    }
+    items = items.push(
+        button(remind_row)
+            .width(Length::Fill)
+            .padding(item_pad)
+            .style(transparent_btn_style(menu_fg, menu_hover, None))
+            .on_press(Message::FloatingOpenReminder(key)),
+    );
+
+    if allow_alpha {
+        let mut opacity_row = Row::new()
+            .spacing(3)
+            .align_y(Alignment::Center)
+            .push(ui_svg_icon("opacity", menu_fg_hex, 13.0))
+            .push(text("透明").size(11).color(menu_muted))
+            .push(space::horizontal());
+
+        let mut pills = Row::new().spacing(2).align_y(Alignment::Center);
+        for (idx, pct) in FLOATING_OPACITIES.iter().enumerate() {
+            let selected = rt.opacity_idx == idx;
+            let label = format!("{}%", (pct * 100.0).round() as i32);
+            pills = pills.push(
+                button(text(label).size(10.5))
+                    .padding([2, 4])
+                    .style(move |_: &Theme, status| {
+                        let bg = if selected {
+                            Some(Background::Color(menu_active_bg))
+                        } else if matches!(
+                            status,
+                            button::Status::Hovered | button::Status::Pressed
+                        ) {
+                            Some(Background::Color(menu_hover))
+                        } else {
+                            None
+                        };
+                        button::Style {
+                            background: bg,
+                            text_color: if selected { menu_active_fg } else { menu_fg },
+                            border: Border {
+                                color: if selected {
+                                    menu_active_border
+                                } else {
+                                    Color::TRANSPARENT
+                                },
+                                width: if selected { 1.0 } else { 0.0 },
+                                radius: Radius::from(4.0),
+                            },
+                            shadow: Shadow::default(),
+                            snap: true,
+                        }
+                    })
+                    .on_press(Message::FloatingSetOpacity(key, idx)),
+            );
+        }
+        opacity_row = opacity_row.push(pills);
+        items = items.push(
+            container(opacity_row)
+                .width(Length::Fill)
+                .padding(if compact { [2, 6] } else { [3, 6] }),
+        );
+    }
+
+    items = items.push(
+        container(space().width(Length::Fill).height(Length::Fixed(1.0))).style(
+            move |_: &Theme| container::Style {
+                background: Some(Background::Color(menu_divider)),
+                ..Default::default()
+            },
+        ),
+    );
+
+    let swatch_inner = if compact { 10.0 } else { 12.0 };
+    let mut swatches = Row::new().spacing(6).align_y(Alignment::Center);
+    for &(name, hex_str) in NOTE_COLORS {
+        let swatch_color = parse_hex_color(hex_str);
+        let selected = rt.theme_color.eq_ignore_ascii_case(hex_str);
+        let swatch_btn = button(
+            space()
+                .width(Length::Fixed(swatch_inner))
+                .height(Length::Fixed(swatch_inner)),
+        )
+        .padding(3)
+        .style(move |_: &Theme, status| {
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: Some(Background::Color(swatch_color)),
+                text_color: Color::TRANSPARENT,
+                border: Border {
+                    color: if selected || hovered {
+                        swatch_sel_border
+                    } else {
+                        swatch_idle_border
+                    },
+                    width: if selected {
+                        2.0
+                    } else if hovered {
+                        1.5
+                    } else {
+                        1.0
+                    },
+                    radius: Radius::from(9.0),
+                },
+                shadow: Shadow::default(),
+                snap: true,
+            }
+        })
+        .on_press(Message::FloatingSetColor(key, hex_str.to_string()));
+        swatches = swatches.push(floating_tooltip(swatch_btn, name, tooltip::Position::Top));
+    }
+
+    items = items.push(
+        container(swatches)
+            .width(Length::Fill)
+            .center_x(Length::Fill)
+            .padding(if compact { [1, 0] } else { [2, 0] }),
+    );
+
+    container(items)
+        .width(Length::Fixed(168.0))
+        .padding(if compact { [4, 6] } else { [6, 6] })
+        .style(move |_: &Theme| container::Style {
+            text_color: Some(menu_fg),
+            background: Some(Background::Color(menu_bg)),
+            border: Border {
+                color: menu_border,
+                width: 1.0,
+                radius: Radius::from(8.0),
+            },
+            shadow: Shadow {
+                color: shadow_col,
+                offset: Vector::new(0.0, 4.0),
+                blur_radius: 12.0,
+            },
+            snap: true,
+        })
+        .into()
+}
 
 pub fn view<'a>(
     rt: &'a FloatingNoteRuntime,
@@ -87,8 +348,8 @@ pub fn view<'a>(
         .into();
     }
 
-    // Header bar (draggable)
-    let mut header = Row::new().spacing(3).align_y(Alignment::Center);
+    // Header bar (draggable; streamlined to maximize title width, secondary tools live in "⋯" menu)
+    let mut header = Row::new().spacing(2).align_y(Alignment::Center);
 
     if rt.todo_item_index.is_some() {
         let parent_title = if rt.title.trim().is_empty() {
@@ -130,74 +391,74 @@ pub fn view<'a>(
         );
     }
 
-    if rt.todo_item_index.is_none() && rt.note_type == "todo" {
-        header = header.push(
-            button(ui_svg_icon("popout", fg_hex, 14.0))
-                .padding(4)
-                .style(transparent_btn_style(fg, hover_bg, None))
-                .on_press(Message::FloatingSplitAll(rt.note_id)),
-        );
-    }
-
     // Wayland silently degrades forced always-on-top; only show toggle on Win/X11
     if !is_wayland {
-        header = header.push(
-            button(ui_svg_icon(
-                if rt.always_on_top { "pin_filled" } else { "pin" },
-                fg_hex,
-                14.0,
-            ))
-            .padding(4)
-            .style(transparent_btn_style(
-                fg,
-                hover_bg,
-                if rt.always_on_top {
-                    Some(Color::from_rgba(0.5, 0.5, 0.5, 0.28))
-                } else {
-                    None
-                },
-            ))
-            .on_press(Message::FloatingTogglePin(key)),
-        );
-    }
-
-    header = header.push(
-        button(ui_svg_icon(
-            if rt.remind_at.is_some() {
-                "alarm_active"
-            } else {
-                "alarm"
-            },
+        let pin_btn = button(ui_svg_icon(
+            if rt.always_on_top { "pin_filled" } else { "pin" },
             fg_hex,
             14.0,
         ))
         .padding(4)
-        .style(transparent_btn_style(fg, hover_bg, None))
-        .on_press(Message::NoteOpenReminderPicker(rt.note_id)),
-    );
-
-    if allow_alpha {
-        header = header.push(
-            button(ui_svg_icon("opacity", fg_hex, 14.0))
-                .padding(4)
-                .style(transparent_btn_style(fg, hover_bg, None))
-                .on_press(Message::FloatingCycleOpacity(key)),
-        );
+        .style(transparent_btn_style(
+            fg,
+            hover_bg,
+            if rt.always_on_top {
+                Some(Color::from_rgba(0.5, 0.5, 0.5, 0.28))
+            } else {
+                None
+            },
+        ))
+        .on_press(Message::FloatingTogglePin(key));
+        header = header.push(floating_tooltip(
+            pin_btn,
+            if rt.always_on_top {
+                "取消置顶"
+            } else {
+                "窗口置顶"
+            },
+            tooltip::Position::Bottom,
+        ));
     }
 
-    header = header.push(
-        button(ui_svg_icon("palette", fg_hex, 14.0))
-            .padding(4)
-            .style(transparent_btn_style(fg, hover_bg, None))
-            .on_press(Message::FloatingCycleColor(key)),
-    );
+    let more_btn = button(ui_svg_icon(
+        if rt.remind_at.is_some() {
+            "more_active"
+        } else {
+            "more"
+        },
+        fg_hex,
+        14.0,
+    ))
+    .padding(4)
+    .style(transparent_btn_style(
+        fg,
+        hover_bg,
+        if rt.menu_open {
+            Some(Color::from_rgba(0.5, 0.5, 0.5, 0.28))
+        } else {
+            None
+        },
+    ))
+    .on_press(Message::FloatingToggleMenu(key));
+    header = header.push(floating_tooltip(
+        more_btn,
+        if rt.remind_at.is_some() {
+            "更多操作（已设提醒）"
+        } else {
+            "更多操作"
+        },
+        tooltip::Position::Bottom,
+    ));
 
-    header = header.push(
-        button(ui_svg_icon("close", fg_hex, 14.0))
-            .padding(4)
-            .style(transparent_btn_style(fg, hex(0xDC2626), None))
-            .on_press(Message::FloatingClose(key)),
-    );
+    let close_btn = button(ui_svg_icon("close", fg_hex, 14.0))
+        .padding(4)
+        .style(transparent_btn_style(fg, hex(0xDC2626), None))
+        .on_press(Message::FloatingClose(key));
+    header = header.push(floating_tooltip(
+        close_btn,
+        "关闭便签",
+        tooltip::Position::Bottom,
+    ));
 
     // Body content (3 modes: single-todo card, full todo checklist, plain text)
     let body: Element<'a, Message> = if rt.todo_item_index.is_some() {
@@ -443,7 +704,37 @@ pub fn view<'a>(
     .width(Length::Fill)
     .height(Length::Fill);
 
-    let layered: Element<'a, Message> = stack![content, resize_overlay].into();
+    let layered: Element<'a, Message> = if rt.menu_open {
+        let compact = rt.size.height < 128.0;
+        let side_pad = if rt.size.width < 190.0 { 6.0 } else { 8.0 };
+        let menu_card = build_more_menu(rt, key, dark, allow_alpha, compact);
+
+        let backdrop = mouse_area(space().width(Length::Fill).height(Length::Fill))
+            .on_press(Message::FloatingCloseMenu(key))
+            .on_right_press(Message::FloatingCloseMenu(key))
+            .interaction(iced::mouse::Interaction::Idle);
+
+        let menu_layer = container(
+            mouse_area(menu_card)
+                .on_press(Message::FloatingMenuNoop)
+                .on_right_press(Message::FloatingMenuNoop)
+                .interaction(iced::mouse::Interaction::Idle),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_right(Length::Fill)
+        .align_top(Length::Fill)
+        .padding(Padding {
+            top: if compact { 26.0 } else { 31.0 },
+            right: side_pad,
+            bottom: 4.0,
+            left: side_pad,
+        });
+
+        stack![content, resize_overlay, backdrop, menu_layer].into()
+    } else {
+        stack![content, resize_overlay].into()
+    };
 
     // Track hover enter/exit for edge-dock auto-retract, and stop alert flash on click
     let mut area = mouse_area(layered)

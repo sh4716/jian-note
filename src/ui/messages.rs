@@ -137,6 +137,7 @@ pub struct FloatingNoteRuntime {
     pub dirty_seq: u64,
     pub flashing: bool,
     pub flash_phase: bool,
+    pub menu_open: bool,
 }
 
 pub struct ReminderPickerState {
@@ -259,8 +260,12 @@ pub enum Message {
     FloatingSingleTodoAction(FloatingKey, text_editor::Action),
     FloatingSplitAll(i64),
     FloatingTogglePin(FloatingKey),
-    FloatingCycleOpacity(FloatingKey),
-    FloatingCycleColor(FloatingKey),
+    FloatingToggleMenu(FloatingKey),
+    FloatingCloseMenu(FloatingKey),
+    FloatingMenuNoop,
+    FloatingOpenReminder(FloatingKey),
+    FloatingSetOpacity(FloatingKey, usize),
+    FloatingSetColor(FloatingKey, String),
     FloatingStopFlash(FloatingKey),
     FloatingHoverEnter(FloatingKey),
     FloatingHoverExit(FloatingKey),

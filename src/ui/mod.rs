@@ -11,7 +11,7 @@ pub mod theme;
 pub mod toolbox_tab;
 
 use crate::core::app_info::{
-    APP_DISPLAY_NAME, APP_HOMEPAGE, APP_NAME, APP_VERSION, NOTE_COLORS, get_app_root, home_dir,
+    APP_DISPLAY_NAME, APP_HOMEPAGE, APP_NAME, APP_VERSION, get_app_root, home_dir,
 };
 use crate::core::autostart;
 use crate::core::backup_manager::{export_backup, import_backup};
@@ -882,6 +882,7 @@ impl AppState {
                 dirty_seq: 0,
                 flashing: false,
                 flash_phase: false,
+                menu_open: false,
             },
         );
 
@@ -1384,6 +1385,7 @@ impl AppState {
             rt.pos = cur_pos;
             rt.dock.visible_pos = Some(cur_pos);
             rt.dock.is_hidden = true;
+            rt.menu_open = false;
         }
         if let Some(&raw_id) = self.window_raw_ids.get(&wid) {
             // Keep the slim edge tab visible on top without losing WS_EX_TOOLWINDOW
@@ -1906,6 +1908,7 @@ impl AppState {
                         let key = (note_id, todo_item_index);
                         if let Some(rt) = self.floating_notes.get_mut(&key) {
                             rt.dock.is_focused = false;
+                            rt.menu_open = false;
                         }
                         if self.active_drag.is_none_or(|d| d.window_id != id) {
                             return self.schedule_floating_edge_hide(key);
@@ -1974,10 +1977,17 @@ impl AppState {
                         }
                         return self.update(Message::HideMainToTray);
                     }
-                    if !matches!(self.windows.get(&wid), Some(WindowKind::FloatingNote { .. })) {
-                        return self.handle_window_close_request(wid);
+                    if let Some(WindowKind::FloatingNote {
+                        note_id,
+                        todo_item_index,
+                    }) = self.windows.get(&wid).cloned()
+                    {
+                        if let Some(rt) = self.floating_notes.get_mut(&(note_id, todo_item_index)) {
+                            rt.menu_open = false;
+                        }
+                        return Task::none();
                     }
-                    return Task::none();
+                    return self.handle_window_close_request(wid);
                 }
 
                 // Shortcuts below apply only to the main window
@@ -2927,6 +2937,9 @@ impl AppState {
                 Task::none()
             }
             Message::FloatingSplitAll(note_id) => {
+                if let Some(rt) = self.floating_notes.get_mut(&(note_id, None)) {
+                    rt.menu_open = false;
+                }
                 self.persist_floating_note((note_id, None));
                 self.split_note_todos(note_id)
             }
@@ -2934,6 +2947,7 @@ impl AppState {
                 let is_wl = self.is_wayland();
                 let is_win32 = self.caps.session_type == "win32";
                 if let Some(rt) = self.floating_notes.get_mut(&key) {
+                    rt.menu_open = false;
                     rt.always_on_top = !rt.always_on_top;
                     let wid = rt.window_id;
                     let aot = rt.always_on_top;
@@ -2963,22 +2977,36 @@ impl AppState {
                 }
                 Task::none()
             }
-            Message::FloatingCycleOpacity(key) => {
+            Message::FloatingToggleMenu(key) => {
                 if let Some(rt) = self.floating_notes.get_mut(&key) {
-                    rt.opacity_idx = (rt.opacity_idx + 1) % FLOATING_OPACITIES.len();
+                    rt.menu_open = !rt.menu_open;
+                }
+                Task::none()
+            }
+            Message::FloatingCloseMenu(key) => {
+                if let Some(rt) = self.floating_notes.get_mut(&key) {
+                    rt.menu_open = false;
+                }
+                Task::none()
+            }
+            Message::FloatingMenuNoop => Task::none(),
+            Message::FloatingOpenReminder(key) => {
+                if let Some(rt) = self.floating_notes.get_mut(&key) {
+                    rt.menu_open = false;
+                }
+                self.persist_floating_note(key);
+                self.update(Message::NoteOpenReminderPicker(key.0))
+            }
+            Message::FloatingSetOpacity(key, idx) => {
+                if let Some(rt) = self.floating_notes.get_mut(&key) {
+                    rt.opacity_idx = idx.min(FLOATING_OPACITIES.len() - 1);
                     self.save_floating_session();
                 }
                 Task::none()
             }
-            Message::FloatingCycleColor(key) => {
+            Message::FloatingSetColor(key, color) => {
                 if let Some(rt) = self.floating_notes.get_mut(&key) {
-                    let colors: Vec<&str> = NOTE_COLORS.iter().map(|(_, c)| *c).collect();
-                    let next = colors
-                        .iter()
-                        .position(|c| c.eq_ignore_ascii_case(&rt.theme_color))
-                        .map(|i| colors[(i + 1) % colors.len()])
-                        .unwrap_or(colors[0]);
-                    rt.theme_color = next.to_string();
+                    rt.theme_color = color;
                 }
                 self.persist_floating_note(key);
                 Task::none()

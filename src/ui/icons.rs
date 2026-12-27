@@ -102,6 +102,17 @@ pub fn ui_svg_icon<'a>(name: &str, color: &str, size: f32) -> svg::Svg<'a> {
 <line x1="11" y1="13" x2="19" y2="5" stroke="{color}" stroke-width="1.8" stroke-linecap="round"/>
 <polyline points="13.5,5 19,5 19,10.5" fill="none" stroke="{color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"##
         ),
+        "more" => format!(
+            r##"<circle cx="5.5" cy="12" r="1.9" fill="{color}"/>
+<circle cx="12" cy="12" r="1.9" fill="{color}"/>
+<circle cx="18.5" cy="12" r="1.9" fill="{color}"/>"##
+        ),
+        "more_active" => format!(
+            r##"<circle cx="5.5" cy="12" r="1.9" fill="{color}"/>
+<circle cx="12" cy="12" r="1.9" fill="{color}"/>
+<circle cx="18.5" cy="12" r="1.9" fill="{color}"/>
+<circle cx="19.5" cy="5.5" r="3.2" fill="#EF4444"/>"##
+        ),
         _ => format!(r##"<circle cx="12" cy="12" r="5" fill="{color}"/>"##),
     };
 
