@@ -93,9 +93,9 @@
 
 | 平台 | 文件 | 说明 |
 | :--- | :--- | :--- |
-| **Windows 64 位 (x86_64)** | `jian-note.exe` | 绿色单文件，双击即用（内嵌图标与版本信息） |
-| **Linux ARM64（飞腾 / 鲲鹏）** | `jian-note_1.0.0_arm64.deb` | 零依赖 `.deb`（安装至 `/opt/jian-note/`），适配银河麒麟 V10/V11、统信 UOS 1043/1060/1070/V25 |
-| **Linux x86_64（兆芯 / 海光 / 通用）** | `jian-note_1.0.0_amd64.deb` | 零依赖 `.deb`（安装至 `/opt/jian-note/`），适配国产 x86_64 及常见 Linux 发行版 |
+| **Windows 64 位 (x86_64)** | `jian-note.exe` / `jian-note-1.0.1-windows-x86_64.zip` | 绿色单文件，静态链接运行库（免装 VC++），双击即用 |
+| **Linux ARM64（飞腾 / 鲲鹏）** | `jian-note_1.0.1_arm64.deb` / `jian-note-1.0.1-aarch64.AppImage` / `.tar.gz` | 零依赖 `.deb`（安装至 `/opt/jian-note/`）；无 `sudo` 权限可用 `.AppImage` 或解压 `.tar.gz` 后运行 `./install-user.sh` |
+| **Linux x86_64（兆芯 / 海光 / 通用）** | `jian-note_1.0.1_amd64.deb` / `jian-note-1.0.1-x86_64.AppImage` / `.tar.gz` | 零依赖 `.deb`（安装至 `/opt/jian-note/`）；无 `sudo` 权限可用 `.AppImage` 或解压 `.tar.gz` 后运行 `./install-user.sh` |
 
 ---
 
@@ -150,7 +150,7 @@ jian-note --version
 需安装 Rust 工具链与 Windows SDK（`rc.exe` 用于嵌入 `.ico` 应用图标与版本元信息）：
 ```powershell
 python packaging/build_windows_release.py
-# 输出：dist/jian-note.exe 与 dist/jian-note-1.0.0-windows-x86_64.zip
+# 输出：dist/jian-note.exe 与 dist/jian-note-1.0.1-windows-x86_64.zip
 ```
 
 ### Linux 信创单文件打包（ARM64 / x86_64，锁定 GLIBC 2.17）

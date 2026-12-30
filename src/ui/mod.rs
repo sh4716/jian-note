@@ -62,6 +62,25 @@ const CLIP_PAGE_SIZE: usize = 60;
 const THUMB_MAX_WIDTH: u32 = 320;
 const EMBEDDED_WECHAT_QR: &[u8] = include_bytes!("../../assets/wechat_qr.jpg");
 
+/// Reject Windows minimized sentinel coordinates (`-32000` physical / `-21333` logical at 150% DPI)
+/// and extreme garbage values so Win+D / minimize never saves off-screen geometry.
+fn is_sane_window_pos(pt: Point) -> bool {
+    pt.x.is_finite()
+        && pt.y.is_finite()
+        && pt.x > -8000.0
+        && pt.y > -8000.0
+        && pt.x < 32000.0
+        && pt.y < 32000.0
+}
+
+/// DPI-safe initial main window placement (in logical coordinates provided directly by winit).
+fn default_main_window_pos(win_size: Size, resolution: Size) -> Point {
+    Point::new(
+        (resolution.width - win_size.width - 24.0).max(16.0),
+        80.0_f32.min((resolution.height - win_size.height).max(16.0)),
+    )
+}
+
 #[derive(Debug, Clone, Copy)]
 struct ActiveDrag {
     window_id: window::Id,
@@ -135,6 +154,7 @@ pub struct AppState {
     pending_x11_show: HashSet<window::Id>,
     main_window_id: Option<window::Id>,
     main_pos: Point,
+    has_saved_main_pos: bool,
     main_size: Size,
     always_on_top: bool,
     theme_key: AppThemeKey,
@@ -258,7 +278,8 @@ impl AppState {
             hotkey_feedback = msg;
         }
 
-        let (init_pos, init_size) = Self::load_saved_main_geometry(&db, cfg.backend.as_ref(), &caps);
+        let (init_pos, init_size, has_saved_main_pos) =
+            Self::load_saved_main_geometry(&db, cfg.backend.as_ref(), &caps);
         let about_env_info = format!(
             "v{APP_VERSION} / {} {} / {}",
             std::env::consts::OS,
@@ -284,6 +305,7 @@ impl AppState {
             pending_x11_show: HashSet::new(),
             main_window_id: None,
             main_pos: init_pos,
+            has_saved_main_pos,
             main_size: init_size,
             always_on_top,
             theme_key,
@@ -430,33 +452,34 @@ impl AppState {
         db: &Database,
         backend: &dyn PlatformBackend,
         caps: &PlatformCapabilities,
-    ) -> (Point, Size) {
+    ) -> (Point, Size, bool) {
         let default_size = Size::new(396.0, 590.0);
         if !caps.supports_edge_docking {
-            return (Point::new(100.0, 80.0), default_size);
+            return (Point::new(100.0, 80.0), default_size, false);
         }
         let (wl, wt, ww, wh) = backend.work_area();
         let default_pos = Point::new((wl + ww - 396 - 24).max(wl) as f32, (wt + 80) as f32);
         let raw = db.get_setting("window_geometry", "");
         if raw.is_empty() {
-            return (default_pos, default_size);
+            return (default_pos, default_size, false);
         }
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
             let w = v.get("w").and_then(|n| n.as_f64()).unwrap_or(396.0).clamp(330.0, 1200.0) as f32;
             let h = v.get("h").and_then(|n| n.as_f64()).unwrap_or(590.0).clamp(440.0, 1200.0) as f32;
-            let x = v
-                .get("x")
-                .and_then(|n| n.as_f64())
-                .unwrap_or(default_pos.x as f64)
-                .clamp(wl as f64, (wl + ww - 80).max(wl) as f64) as f32;
-            let y = v
-                .get("y")
-                .and_then(|n| n.as_f64())
-                .unwrap_or(default_pos.y as f64)
-                .clamp(wt as f64, (wt + wh - 80).max(wt) as f64) as f32;
-            return (Point::new(x, y), Size::new(w, h));
+            if let (Some(rx), Some(ry)) = (
+                v.get("x").and_then(|n| n.as_f64()),
+                v.get("y").and_then(|n| n.as_f64()),
+            ) {
+                let candidate = Point::new(rx as f32, ry as f32);
+                if is_sane_window_pos(candidate) {
+                    let x = candidate.x.clamp(wl as f32, (wl + ww - 80).max(wl) as f32);
+                    let y = candidate.y.clamp(wt as f32, (wt + wh - 80).max(wt) as f32);
+                    return (Point::new(x, y), Size::new(w, h), true);
+                }
+            }
+            return (default_pos, Size::new(w, h), false);
         }
-        (default_pos, default_size)
+        (default_pos, default_size, false)
     }
 
     fn is_wayland(&self) -> bool {
@@ -530,8 +553,12 @@ impl AppState {
         self.main_dock.hide_pending = false;
         let pos = if self.is_wayland() {
             window::Position::Centered
-        } else {
+        } else if self.has_saved_main_pos && is_sane_window_pos(self.main_pos) {
             window::Position::Specific(self.main_pos)
+        } else {
+            // Use logical monitor resolution from winit so high-DPI Win10/11 laptops
+            // never spawn the window off the right edge of the screen!
+            window::Position::SpecificWith(default_main_window_pos)
         };
         let level = if !self.is_wayland() && self.always_on_top {
             window::Level::AlwaysOnTop
@@ -762,7 +789,9 @@ impl AppState {
             .unwrap_or(Size::new(default_w, default_h));
 
         let (wl, wt, ww, wh) = self.backend.work_area();
-        let pos = if let Some(s) = saved_state {
+        let pos = if let Some(s) = saved_state
+            && is_sane_window_pos(Point::new(s.x as f32, s.y as f32))
+        {
             let max_x = (wl + ww - size.width as i32).max(wl);
             let max_y = (wt + wh - size.height as i32).max(wt);
             Point::new(
@@ -771,10 +800,10 @@ impl AppState {
             )
         } else {
             let step = cascade_step.unwrap_or(self.floating_notes.len()) as i32;
-            let span_x = (ww - size.width as i32 - 100).max(1);
-            let span_y = (wh - size.height as i32 - 100).max(1);
-            let x = wl + 80 + ((step * 28) % span_x);
-            let y = wt + 80 + ((step * 32) % span_y);
+            let span_x = ((ww / 2).max(320) - size.width as i32).max(120);
+            let span_y = ((wh / 2).max(260) - size.height as i32).max(100);
+            let x = 80 + ((step * 28) % span_x);
+            let y = 80 + ((step * 32) % span_y);
             Point::new(x as f32, y as f32)
         };
 
@@ -1432,6 +1461,9 @@ impl AppState {
         } else {
             self.main_pos
         };
+        if !is_sane_window_pos(pos) {
+            return;
+        }
         let payload = serde_json::json!({
             "x": pos.x.round() as i32,
             "y": pos.y.round() as i32,
@@ -1801,17 +1833,47 @@ impl AppState {
             }
 
             Message::WindowScaleFactor(id, scale) => {
-                self.window_scales.insert(id, scale);
+                let s = scale.max(0.5);
+                self.window_scales.insert(id, s);
                 self.sync_window_shape(id);
+                // Guard against off-screen restored coordinates on high-DPI monitors or unplugged displays
+                if Some(id) == self.main_window_id && !self.main_dock.is_hidden && !self.is_wayland()
+                {
+                    let (wl, wt, ww, wh) = self.backend.work_area();
+                    let min_x = wl as f32 / s;
+                    let min_y = wt as f32 / s;
+                    let max_x = ((wl + ww) as f32 / s - 80.0).max(min_x);
+                    let max_y = ((wt + wh) as f32 / s - 80.0).max(min_y);
+                    if !is_sane_window_pos(self.main_pos)
+                        || self.main_pos.x < min_x - self.main_size.width + 80.0
+                        || self.main_pos.x > max_x
+                        || self.main_pos.y < min_y
+                        || self.main_pos.y > max_y
+                    {
+                        let safe = Point::new(
+                            ((wl + ww) as f32 / s - self.main_size.width - 24.0).max(min_x + 16.0),
+                            (min_y + 80.0).min(max_y),
+                        );
+                        self.main_pos = safe;
+                        self.has_saved_main_pos = true;
+                        self.save_main_geometry();
+                        return window::move_to(id, safe);
+                    }
+                }
                 Task::none()
             }
 
             Message::WindowEvent(id, ev) => match ev {
                 window::Event::CloseRequested => self.handle_window_close_request(id),
                 window::Event::Moved(pt) => {
+                    // Ignore Windows minimized off-screen coordinates (-32000 physical / -21333 logical)
+                    if !is_sane_window_pos(pt) {
+                        return Task::none();
+                    }
                     let is_dragging_this = self.active_drag.is_some_and(|d| d.window_id == id);
                     if Some(id) == self.main_window_id && !self.main_dock.is_hidden && !is_dragging_this {
                         self.main_pos = pt;
+                        self.has_saved_main_pos = true;
                         self.save_main_geometry();
                     } else if !is_dragging_this
                         && let Some(WindowKind::FloatingNote {
@@ -2185,6 +2247,7 @@ impl AppState {
             }
 
             // Main & floating window chrome
+            Message::FocusTextEditor(id) => iced::widget::operation::focus(id),
             Message::DragWindow(id) => self.start_window_drag(id),
             Message::DragResizeWindow(id, dir) => window::drag_resize(id, dir),
             Message::SwitchTab(tab) => {
@@ -2598,7 +2661,13 @@ impl AppState {
                 if let Some(note) = self.notes.iter().find(|n| n.id == note_id).cloned() {
                     self.load_note_into_editor(&note);
                 }
-                Task::none()
+                iced::widget::operation::scroll_to(
+                    iced::widget::Id::new("main_note_scroll"),
+                    iced::widget::operation::AbsoluteOffset {
+                        x: None,
+                        y: Some(0.0),
+                    },
+                )
             }
             Message::NoteTitleChanged(s) => {
                 self.note_title_draft = s;
@@ -2865,11 +2934,12 @@ impl AppState {
                 let is_edit = action.is_edit();
                 if let Some(rt) = self.floating_notes.get_mut(&key) {
                     rt.text_content.perform(action);
-                    if is_edit {
-                        return self.schedule_floating_autosave(key);
-                    }
                 }
-                Task::none()
+                if is_edit {
+                    self.schedule_floating_autosave(key)
+                } else {
+                    Task::none()
+                }
             }
             Message::FloatingTodoToggle(key, idx, checked) => {
                 if let Some(rt) = self.floating_notes.get_mut(&key)
@@ -2930,11 +3000,12 @@ impl AppState {
                 let is_edit = action.is_edit();
                 if let Some(rt) = self.floating_notes.get_mut(&key) {
                     rt.single_todo_content.perform(action);
-                    if is_edit {
-                        return self.schedule_floating_autosave(key);
-                    }
                 }
-                Task::none()
+                if is_edit {
+                    self.schedule_floating_autosave(key)
+                } else {
+                    Task::none()
+                }
             }
             Message::FloatingSplitAll(note_id) => {
                 if let Some(rt) = self.floating_notes.get_mut(&(note_id, None)) {
@@ -4483,4 +4554,228 @@ fn platform_and_ipc_stream() -> impl iced::futures::Stream<Item = Message> {
             }
         },
     )
+}
+
+#[cfg(test)]
+mod editor_scroll_tests {
+    use super::*;
+    use crate::ui::theme::{ScrollableEditorColors, scrollable_text_editor};
+    use iced::advanced::widget::{Operation, Tree};
+    use iced::advanced::{Clipboard, Layout, Shell, layout, mouse};
+    use iced::widget::{container, mouse_area, stack, text_editor};
+    use std::time::Instant;
+
+    struct DummyClipboard;
+    impl Clipboard for DummyClipboard {
+        fn read(&self, _: iced::advanced::clipboard::Kind) -> Option<String> {
+            None
+        }
+        fn write(&mut self, _: iced::advanced::clipboard::Kind, _: String) {}
+    }
+
+    struct FocusAll;
+    impl Operation<()> for FocusAll {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<()>)) {
+            operate(self);
+        }
+        fn focusable(
+            &mut self,
+            _id: Option<&iced::widget::Id>,
+            _bounds: iced::Rectangle,
+            state: &mut dyn iced::advanced::widget::operation::Focusable,
+        ) {
+            state.focus();
+        }
+    }
+
+    struct ReadScroll {
+        y: f32,
+        vp_h: f32,
+        content_h: f32,
+    }
+    impl Operation<()> for ReadScroll {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<()>)) {
+            operate(self);
+        }
+        fn scrollable(
+            &mut self,
+            _id: Option<&iced::widget::Id>,
+            bounds: iced::Rectangle,
+            content_bounds: iced::Rectangle,
+            translation: iced::Vector,
+            _state: &mut dyn iced::advanced::widget::operation::Scrollable,
+        ) {
+            self.y = translation.y;
+            self.vp_h = bounds.height;
+            self.content_h = content_bounds.height;
+        }
+    }
+
+    #[test]
+    fn test_auto_follow_caret_scroll_enter_and_wrapped_paragraph() {
+        let p = AppThemeKey::WarmYellow.palette();
+        let renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(14.0));
+        let size = iced::Size::new(300.0, 180.0);
+        let limits = layout::Limits::new(iced::Size::ZERO, size);
+        let vp_rect = iced::Rectangle::with_size(size);
+
+        fn make_el<'a>(c: &'a text_editor::Content, p: ThemePalette) -> Element<'a, Message> {
+            let ed_id = iced::widget::Id::new("main_note_editor");
+            let sc_id = iced::widget::Id::new("main_note_scroll");
+            let body = scrollable_text_editor(
+                c,
+                "",
+                13.0,
+                Length::Fill,
+                ScrollableEditorColors::from_palette(p),
+                Some(ed_id.clone()),
+                Some(sc_id),
+                Message::NoteTextAction,
+                Some(Message::FocusTextEditor(ed_id)),
+                None,
+            );
+            mouse_area(stack![container(body).width(Length::Fill).height(Length::Fill)]).into()
+        }
+
+        // Case 1: Single long wrapped Chinese paragraph (400 chars -> ~20 visual lines).
+        // Pressing Enter near the top must NOT jump to the last line!
+        let long_para = "这是一段用于测试自动折行与回车跟随滚动的长便签内容。".repeat(16);
+        let mut content = text_editor::Content::with_text(&long_para);
+        let mut el = make_el(&content, p);
+        let mut tree = Tree::new(&el);
+        let node = el.as_widget_mut().layout(&mut tree, &renderer, &limits);
+        el.as_widget_mut()
+            .operate(&mut tree, Layout::new(&node), &renderer, &mut FocusAll);
+        drop(el);
+
+        // Move right 10 chars (still on top visual row) and press Enter
+        for _ in 0..10 {
+            content.perform(text_editor::Action::Move(text_editor::Motion::Right));
+        }
+        content.perform(text_editor::Action::Edit(text_editor::Edit::Enter));
+
+        let mut el = make_el(&content, p);
+        tree.diff(&el);
+        let node = el.as_widget_mut().layout(&mut tree, &renderer, &limits);
+        let mut msgs = Vec::new();
+        let mut shell = Shell::new(&mut msgs);
+        let mut cb = DummyClipboard;
+        let redraw = iced::Event::Window(iced::window::Event::RedrawRequested(Instant::now()));
+        el.as_widget_mut().update(
+            &mut tree,
+            &redraw,
+            Layout::new(&node),
+            mouse::Cursor::Unavailable,
+            &renderer,
+            &mut cb,
+            &mut shell,
+            &vp_rect,
+        );
+        let mut r1 = ReadScroll { y: -1.0, vp_h: 0.0, content_h: 0.0 };
+        el.as_widget_mut()
+            .operate(&mut tree, Layout::new(&node), &renderer, &mut r1);
+        drop(el);
+        assert!(
+            r1.content_h > r1.vp_h + 100.0,
+            "wrapped paragraph should overflow viewport: {:?}",
+            (r1.vp_h, r1.content_h)
+        );
+        assert!(
+            r1.y <= 5.0,
+            "Enter near top of wrapped paragraph must NOT jump to end! got y={}",
+            r1.y
+        );
+
+        // Case 2: Keep pressing Enter 15 times so the caret pushes past the bottom of viewport.
+        // Viewport must smoothly follow the caret WITHOUT jumping all the way to max_scroll!
+        for _ in 0..15 {
+            content.perform(text_editor::Action::Edit(text_editor::Edit::Enter));
+            let mut el = make_el(&content, p);
+            tree.diff(&el);
+            let node = el.as_widget_mut().layout(&mut tree, &renderer, &limits);
+            let mut msgs = Vec::new();
+            let mut shell = Shell::new(&mut msgs);
+            el.as_widget_mut().update(
+                &mut tree,
+                &redraw,
+                Layout::new(&node),
+                mouse::Cursor::Unavailable,
+                &renderer,
+                &mut cb,
+                &mut shell,
+                &vp_rect,
+            );
+            drop(el);
+        }
+        let mut el = make_el(&content, p);
+        tree.diff(&el);
+        let node = el.as_widget_mut().layout(&mut tree, &renderer, &limits);
+        let mut r2 = ReadScroll { y: -1.0, vp_h: 0.0, content_h: 0.0 };
+        el.as_widget_mut()
+            .operate(&mut tree, Layout::new(&node), &renderer, &mut r2);
+        let max_scroll = (r2.content_h - r2.vp_h).max(0.0);
+        assert!(
+            r2.y > 50.0 && r2.y < max_scroll - 50.0,
+            "15 Enters in middle should scroll smoothly with caret (not stuck at 0, not jumped to max_scroll): y={} max_scroll={}",
+            r2.y,
+            max_scroll
+        );
+        drop(el);
+
+        // Case 3: Move to DocumentEnd and press Enter -> must scroll to bottom!
+        content.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+        content.perform(text_editor::Action::Edit(text_editor::Edit::Enter));
+        let mut el = make_el(&content, p);
+        tree.diff(&el);
+        let node = el.as_widget_mut().layout(&mut tree, &renderer, &limits);
+        let mut msgs = Vec::new();
+        let mut shell = Shell::new(&mut msgs);
+        el.as_widget_mut().update(
+            &mut tree,
+            &redraw,
+            Layout::new(&node),
+            mouse::Cursor::Unavailable,
+            &renderer,
+            &mut cb,
+            &mut shell,
+            &vp_rect,
+        );
+        let mut r3 = ReadScroll { y: -1.0, vp_h: 0.0, content_h: 0.0 };
+        el.as_widget_mut()
+            .operate(&mut tree, Layout::new(&node), &renderer, &mut r3);
+        let max_scroll3 = (r3.content_h - r3.vp_h).max(0.0);
+        assert!(
+            (r3.y - max_scroll3).abs() <= 15.0,
+            "Enter at DocumentEnd must follow caret to bottom: y={} max_scroll={}",
+            r3.y,
+            max_scroll3
+        );
+        drop(el);
+
+        // Case 4: Move to DocumentStart -> must scroll back up to top (y == 0)!
+        content.perform(text_editor::Action::Move(text_editor::Motion::DocumentStart));
+        let mut el = make_el(&content, p);
+        tree.diff(&el);
+        let node = el.as_widget_mut().layout(&mut tree, &renderer, &limits);
+        let mut msgs = Vec::new();
+        let mut shell = Shell::new(&mut msgs);
+        el.as_widget_mut().update(
+            &mut tree,
+            &redraw,
+            Layout::new(&node),
+            mouse::Cursor::Unavailable,
+            &renderer,
+            &mut cb,
+            &mut shell,
+            &vp_rect,
+        );
+        let mut r4 = ReadScroll { y: -1.0, vp_h: 0.0, content_h: 0.0 };
+        el.as_widget_mut()
+            .operate(&mut tree, Layout::new(&node), &renderer, &mut r4);
+        assert!(
+            r4.y <= 5.0,
+            "Move to DocumentStart must follow caret back to top: y={}",
+            r4.y
+        );
+    }
 }

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 pub const APP_NAME: &str = "jian-note";
 pub const APP_DISPLAY_NAME: &str = "剪笺";
-pub const APP_VERSION: &str = "1.0.0";
+pub const APP_VERSION: &str = "1.0.1";
 pub const APP_ORG: &str = "JianNote";
 pub const APP_AUTHOR: &str = "老沈";
 pub const APP_WECHAT_OA: &str = "老沈折腾记";

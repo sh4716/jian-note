@@ -19,8 +19,146 @@ use crate::core::database::ClipboardItem;
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
+
+/// Thread-safe shared clipboard fingerprint deduplicator (used across Wayland + XWayland dual channels).
+#[derive(Clone, Default)]
+pub struct SharedClipDedup {
+    last_fp: Arc<Mutex<String>>,
+}
+
+impl SharedClipDedup {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Record a fingerprint without emitting (used on initial seed and self-initiated clipboard writes).
+    pub fn mark_seen(&self, fp: &str) {
+        if let Ok(mut g) = self.last_fp.lock() {
+            g.clear();
+            g.push_str(fp);
+        }
+    }
+
+    /// Atomically accept `fp` if it differs from the most recent accepted/seen fingerprint.
+    pub fn accept_if_new(&self, fp: &str) -> bool {
+        if let Ok(mut g) = self.last_fp.lock() {
+            if *g == fp {
+                return false;
+            }
+            g.clear();
+            g.push_str(fp);
+            return true;
+        }
+        true
+    }
+}
+
+/// Standard password-manager / secret clipboard MIME hints (KeePassXC, Firefox, Chrome, KDE, GNOME).
+pub fn has_password_manager_mime(mimes: &[String]) -> bool {
+    mimes.iter().any(|m| {
+        let low = m.trim().to_ascii_lowercase();
+        low == "x-kde-passwordmanagerhint"
+            || low == "application/x-password-manager-hint"
+            || low == "x-special/gnome-copied-password"
+    })
+}
+
+/// Build an ordered list of `(kind, mime)` candidates with automatic fallback and smart rich-text priority.
+///
+/// Key rule: When an office/browser app (WPS Writer/Spreadsheets, Firefox, Chrome) advertises BOTH
+/// rich markup (`text/html`, `text/rtf`, `application/rtf`) AND plain text alongside an image preview
+/// (`image/png`/`image/bmp`), prioritize plain text before images so text/table copies are never
+/// hijacked or dropped by slow/empty image targets. Pure screenshots/images (no plain text) still
+/// capture as `image`.
+pub fn prioritize_clipboard_mimes(mimes: &[String]) -> Vec<(&'static str, String)> {
+    if has_password_manager_mime(mimes) {
+        return Vec::new();
+    }
+
+    let find_ci = |want: &str| -> Option<String> {
+        mimes
+            .iter()
+            .find(|m| m.trim().eq_ignore_ascii_case(want))
+            .cloned()
+    };
+
+    let mut out: Vec<(&'static str, String)> = Vec::new();
+    let mut push_unique = |kind: &'static str, mime: String| {
+        if !out
+            .iter()
+            .any(|(_, existing)| existing.eq_ignore_ascii_case(&mime))
+        {
+            out.push((kind, mime));
+        }
+    };
+
+    // 1. Files (`text/uri-list`)
+    if let Some(m) = find_ci("text/uri-list") {
+        push_unique("file", m);
+    }
+
+    let plain_wants = [
+        "text/plain;charset=utf-8",
+        "text/plain; charset=utf-8",
+        "UTF8_STRING",
+        "text/plain",
+        "TEXT",
+        "STRING",
+    ];
+    let html_wants = ["text/html;charset=utf-8", "text/html; charset=utf-8", "text/html"];
+    let image_wants = ["image/png", "image/bmp", "image/jpeg", "image/webp"];
+
+    let has_plain = plain_wants.iter().any(|w| find_ci(w).is_some());
+    let has_rich_markup = html_wants.iter().any(|w| find_ci(w).is_some())
+        || mimes.iter().any(|m| {
+            let low = m.trim().to_ascii_lowercase();
+            low == "text/rtf"
+                || low == "application/rtf"
+                || low.starts_with("text/_moz_html")
+                || low.contains("kingsoft")
+                || low.contains("wps")
+        });
+
+    if has_plain && has_rich_markup {
+        // Rich-text / office / browser text copy: prefer plain text -> html -> image fallback
+        for w in plain_wants {
+            if let Some(m) = find_ci(w) {
+                push_unique("text", m);
+            }
+        }
+        for w in html_wants {
+            if let Some(m) = find_ci(w) {
+                push_unique("html", m);
+            }
+        }
+        for w in image_wants {
+            if let Some(m) = find_ci(w) {
+                push_unique("image", m);
+            }
+        }
+    } else {
+        // Standard priority: images -> plain text -> html
+        for w in image_wants {
+            if let Some(m) = find_ci(w) {
+                push_unique("image", m);
+            }
+        }
+        for w in plain_wants {
+            if let Some(m) = find_ci(w) {
+                push_unique("text", m);
+            }
+        }
+        for w in html_wants {
+            if let Some(m) = find_ci(w) {
+                push_unique("html", m);
+            }
+        }
+    }
+
+    out
+}
 
 #[derive(Debug, Clone)]
 pub struct PlatformCapabilities {
@@ -379,5 +517,42 @@ mod tests {
             parse_uri_list(uris),
             vec!["/home/kylin/公文.ofd", "/tmp/a b.pdf"]
         );
+    }
+
+    #[test]
+    fn test_prioritize_clipboard_mimes_and_shared_dedup() {
+        // 1. WPS / Firefox rich-text copy with preview image: plain text MUST come before image
+        let wps_mimes: Vec<String> = vec![
+            "TARGETS".into(),
+            "image/png".into(),
+            "text/html".into(),
+            "text/plain;charset=UTF-8".into(),
+            "UTF8_STRING".into(),
+        ];
+        let ordered = prioritize_clipboard_mimes(&wps_mimes);
+        assert_eq!(ordered[0].0, "text");
+        assert!(ordered[0].1.eq_ignore_ascii_case("text/plain;charset=utf-8"));
+        assert!(ordered.iter().any(|(k, _)| *k == "html"));
+        assert!(ordered.iter().any(|(k, _)| *k == "image"));
+
+        // 2. Pure screenshot (no plain text): image MUST come first
+        let shot_mimes: Vec<String> = vec!["image/png".into(), "image/bmp".into()];
+        let shot_ordered = prioritize_clipboard_mimes(&shot_mimes);
+        assert_eq!(shot_ordered[0], ("image", "image/png".to_string()));
+
+        // 3. Password manager hint: must skip completely
+        let secret_mimes: Vec<String> = vec![
+            "x-kde-passwordManagerHint".into(),
+            "text/plain;charset=utf-8".into(),
+        ];
+        assert!(prioritize_clipboard_mimes(&secret_mimes).is_empty());
+
+        // 4. Shared dual-channel dedup (Wayland + XWayland reporting same copy)
+        let dedup = SharedClipDedup::new();
+        assert!(dedup.accept_if_new("hash_a"));
+        assert!(!dedup.accept_if_new("hash_a"));
+        assert!(dedup.accept_if_new("hash_b"));
+        dedup.mark_seen("self_write_hash");
+        assert!(!dedup.accept_if_new("self_write_hash"));
     }
 }

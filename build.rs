@@ -35,8 +35,8 @@ fn main() {
         "#pragma code_page(65001)\r\n\
          1 ICON \"{ico_escaped}\"\r\n\
          1 VERSIONINFO\r\n\
-         FILEVERSION 1,0,0,0\r\n\
-         PRODUCTVERSION 1,0,0,0\r\n\
+         FILEVERSION 1,0,1,0\r\n\
+         PRODUCTVERSION 1,0,1,0\r\n\
          FILEFLAGSMASK 0x3fL\r\n\
          FILEFLAGS 0x0L\r\n\
          FILEOS 0x40004L\r\n\
@@ -49,12 +49,12 @@ fn main() {
                  BEGIN\r\n\
                      VALUE \"CompanyName\", \"老沈折腾记\"\r\n\
                      VALUE \"FileDescription\", \"剪笺 - 纯离线桌面剪贴板、悬浮便签与公文工具箱\"\r\n\
-                     VALUE \"FileVersion\", \"1.0.0.0\"\r\n\
+                     VALUE \"FileVersion\", \"1.0.1.0\"\r\n\
                      VALUE \"InternalName\", \"jian-note\"\r\n\
                      VALUE \"LegalCopyright\", \"Copyright (c) 2026 老沈 (sh4716) - MIT License\"\r\n\
                      VALUE \"OriginalFilename\", \"jian-note.exe\"\r\n\
                      VALUE \"ProductName\", \"剪笺\"\r\n\
-                     VALUE \"ProductVersion\", \"1.0.0\"\r\n\
+                     VALUE \"ProductVersion\", \"1.0.1\"\r\n\
                  END\r\n\
              END\r\n\
              BLOCK \"VarFileInfo\"\r\n\

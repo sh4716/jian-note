@@ -1,0 +1,83 @@
+name: Build & Release Multi-Platform Packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to attach assets to (optional, e.g. v1.0.1)"
+        required: false
+        default: ""
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run unit tests
+        run: cargo test --all-targets
+      - name: Build static-CRT Windows release
+        run: python packaging/build_windows_release.py
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows
+          path: |
+            dist/jian-note.exe
+            dist/jian-note-*-windows-x86_64.zip
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu
+      - name: Install squashfs-tools, cargo-zigbuild and ziglang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y squashfs-tools python3-venv
+          python3 -m venv "$RUNNER_TEMP/build-venv"
+          "$RUNNER_TEMP/build-venv/bin/pip" install --upgrade pip ziglang cargo-zigbuild
+          echo "$RUNNER_TEMP/build-venv/bin" >> "$GITHUB_PATH"
+      - name: Build & audit Linux x86_64 (.deb + .tar.gz + .AppImage)
+        run: "$RUNNER_TEMP/build-venv/bin/python" packaging/build_rust_linux.py --arch x86_64 --glibc-target 2.17 --max-glibc 2.28 --appimage
+      - name: Build & audit Linux ARM64 (.deb + .tar.gz + .AppImage)
+        run: "$RUNNER_TEMP/build-venv/bin/python" packaging/build_rust_linux.py --arch aarch64 --glibc-target 2.17 --max-glibc 2.28 --appimage
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux
+          path: |
+            dist/jian-note_*_amd64.deb
+            dist/jian-note_*_arm64.deb
+            dist/jian-note-*-x86_64.AppImage
+            dist/jian-note-*-aarch64.AppImage
+            dist/jian-note-*-linux-x86_64.tar.gz
+            dist/jian-note-*-linux-aarch64.tar.gz
+
+  publish-release:
+    needs: [build-windows, build-linux]
+    if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.tag != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Upload assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.tag != '' && github.event.inputs.tag || github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* --title "剪笺 (jian-note) $TAG" --generate-notes
+          fi

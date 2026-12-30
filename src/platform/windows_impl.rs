@@ -174,11 +174,13 @@ struct OpenClipboardGuard;
 
 impl OpenClipboardGuard {
     fn open() -> Option<Self> {
-        for _ in 0..8 {
+        // Retry up to ~240ms total so heavy office apps (WPS/Excel) finishing multi-format
+        // clipboard writes don't cause transient OpenClipboard failures.
+        for _ in 0..16 {
             if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
                 return Some(Self);
             }
-            std::thread::sleep(Duration::from_millis(12));
+            std::thread::sleep(Duration::from_millis(15));
         }
         None
     }
@@ -192,12 +194,35 @@ impl Drop for OpenClipboardGuard {
     }
 }
 
+fn read_win32_unicode_text() -> Option<ClipboardPayload> {
+    unsafe {
+        if IsClipboardFormatAvailable(CF_UNICODETEXT) != 0 {
+            let h = GetClipboardData(CF_UNICODETEXT);
+            if !h.is_null() {
+                let sz = GlobalSize(h);
+                let ptr = GlobalLock(h) as *const u16;
+                if !ptr.is_null() && sz >= 2 {
+                    let slice = std::slice::from_raw_parts(ptr, sz / 2);
+                    let end = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+                    let text = String::from_utf16_lossy(&slice[..end]);
+                    GlobalUnlock(h);
+                    if !text.trim().is_empty() {
+                        return Some(ClipboardPayload::Text(text));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 fn read_win32_clipboard() -> Option<ClipboardPayload> {
     let _guard = OpenClipboardGuard::open()?;
     let cf_exclude = register_clip_format("ExcludeClipboardContentFromMonitorProcessing");
     let cf_can_hist = register_clip_format("CanIncludeInClipboardHistory");
     let cf_png = register_clip_format("PNG");
     let cf_html = register_clip_format("HTML Format");
+    let cf_rtf = register_clip_format("Rich Text Format");
 
     unsafe {
         // Respect Windows password-manager / privacy clipboard flags (Bitwarden, KeePass, 1Password, Win10/11)
@@ -251,6 +276,17 @@ fn read_win32_clipboard() -> Option<ClipboardPayload> {
             }
         }
 
+        // 1.5 Office / WPS / Browser rich-text copy (CF_UNICODETEXT + HTML/RTF alongside optional DIB/PNG):
+        // prefer Unicode text so spreadsheet/rich-text copies aren't misread as images or stalled by DIB delayed rendering.
+        let has_unicode = IsClipboardFormatAvailable(CF_UNICODETEXT) != 0;
+        let has_rich = (cf_html != 0 && IsClipboardFormatAvailable(cf_html) != 0)
+            || (cf_rtf != 0 && IsClipboardFormatAvailable(cf_rtf) != 0);
+        if has_unicode && has_rich
+            && let Some(payload) = read_win32_unicode_text()
+        {
+            return Some(payload);
+        }
+
         // 2. PNG format
         if cf_png != 0 && IsClipboardFormatAvailable(cf_png) != 0 {
             let h = GetClipboardData(cf_png);
@@ -295,21 +331,8 @@ fn read_win32_clipboard() -> Option<ClipboardPayload> {
         }
 
         // 4. CF_UNICODETEXT
-        if IsClipboardFormatAvailable(CF_UNICODETEXT) != 0 {
-            let h = GetClipboardData(CF_UNICODETEXT);
-            if !h.is_null() {
-                let sz = GlobalSize(h);
-                let ptr = GlobalLock(h) as *const u16;
-                if !ptr.is_null() && sz >= 2 {
-                    let slice = std::slice::from_raw_parts(ptr, sz / 2);
-                    let end = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
-                    let text = String::from_utf16_lossy(&slice[..end]);
-                    GlobalUnlock(h);
-                    if !text.trim().is_empty() {
-                        return Some(ClipboardPayload::Text(text));
-                    }
-                }
-            }
+        if let Some(payload) = read_win32_unicode_text() {
+            return Some(payload);
         }
 
         // 5. HTML Format fallback
@@ -550,6 +573,8 @@ impl WindowsBackend {
             .spawn(move || {
                 let own_pid = unsafe { GetCurrentProcessId() };
                 let mut last_seq = unsafe { GetClipboardSequenceNumber() };
+                let mut retry_seq: u32 = 0;
+                let mut retry_count: u8 = 0;
                 let _ = tx.send(PlatformEvent::ClipboardStatusChanged {
                     is_bg_active: true,
                     message: "Windows 后台剪贴板实时监听正常".into(),
@@ -565,13 +590,28 @@ impl WindowsBackend {
                     }
                     if paused.load(Ordering::Relaxed) {
                         last_seq = unsafe { GetClipboardSequenceNumber() };
+                        retry_count = 0;
                         continue;
                     }
                     let seq = unsafe { GetClipboardSequenceNumber() };
                     if seq != 0 && seq != last_seq {
-                        last_seq = seq;
                         if let Some(payload) = read_win32_clipboard() {
+                            last_seq = seq;
+                            retry_count = 0;
                             let _ = tx.send(PlatformEvent::ClipboardCaptured(payload));
+                        } else {
+                            // Do NOT immediately drop seq on transient OpenClipboard / EmptyClipboard
+                            // contention (e.g., WPS writing rich formats); retry up to 3 ticks.
+                            if retry_seq == seq {
+                                retry_count = retry_count.saturating_add(1);
+                            } else {
+                                retry_seq = seq;
+                                retry_count = 1;
+                            }
+                            if retry_count >= 3 {
+                                last_seq = seq;
+                                retry_count = 0;
+                            }
                         }
                     }
                 }

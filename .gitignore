@@ -6,10 +6,13 @@
 # Packaging & release outputs
 dist/
 build/
+packaging/.cache/
 *.exe
 *.tar.gz
 *.deb
 *.zip
+*.AppImage
+*.squashfs
 
 # Python packaging helper env & caches
 .venv/

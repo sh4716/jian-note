@@ -3,8 +3,8 @@
 use crate::core::text_tools::TextStats;
 use crate::ui::messages::{Message, ToolboxSubTab};
 use crate::ui::theme::{
-    ThemePalette, card_style, checkbox_style, editor_style, input_style, pill_btn_style,
-    primary_btn_style, secondary_btn_style,
+    ScrollableEditorColors, ThemePalette, card_style, checkbox_style, input_style, pill_btn_style,
+    primary_btn_style, scrollable_text_editor, secondary_btn_style,
 };
 use iced::widget::{
     Column, Row, button, checkbox, column, container, row, space, text, text_editor, text_input,
@@ -84,19 +84,31 @@ pub fn view<'a>(
             ]
             .spacing(12)
             .align_y(Alignment::Center),
-            text_editor(wash_input)
-                .placeholder("粘贴从 PDF / OFD 复制的带多余断行公文文本...")
-                .on_action(Message::WashInputAction)
-                .size(12.5)
-                .height(Length::FillPortion(1))
-                .style(editor_style(p)),
+            scrollable_text_editor(
+                wash_input,
+                "粘贴从 PDF / OFD 复制的带多余断行公文文本...",
+                12.5,
+                Length::FillPortion(1),
+                ScrollableEditorColors::from_palette(p),
+                Some(iced::widget::Id::new("wash_input_editor")),
+                Some(iced::widget::Id::new("wash_input_scroll")),
+                Message::WashInputAction,
+                Some(Message::FocusTextEditor(iced::widget::Id::new("wash_input_editor"))),
+                None,
+            ),
             text(wash_stats).size(11).color(p.muted),
-            text_editor(wash_output)
-                .placeholder("洗稿后的整洁文本将显示在此处...")
-                .on_action(Message::WashOutputAction)
-                .size(12.5)
-                .height(Length::FillPortion(1))
-                .style(editor_style(p)),
+            scrollable_text_editor(
+                wash_output,
+                "洗稿后的整洁文本将显示在此处...",
+                12.5,
+                Length::FillPortion(1),
+                ScrollableEditorColors::from_palette(p),
+                Some(iced::widget::Id::new("wash_output_editor")),
+                Some(iced::widget::Id::new("wash_output_scroll")),
+                Message::WashOutputAction,
+                Some(Message::FocusTextEditor(iced::widget::Id::new("wash_output_editor"))),
+                None,
+            ),
             button(text("复制洗稿结果").size(12.5))
                 .padding([6, 12])
                 .width(Length::Fill)
@@ -153,19 +165,31 @@ pub fn view<'a>(
                     .on_press(Message::MaskRun),
             ]
             .spacing(6),
-            text_editor(mask_input)
-                .placeholder("粘贴包含身份证号、手机号或银行卡号的文本...")
-                .on_action(Message::MaskInputAction)
-                .size(12.5)
-                .height(Length::FillPortion(1))
-                .style(editor_style(p)),
+            scrollable_text_editor(
+                mask_input,
+                "粘贴包含身份证号、手机号或银行卡号的文本...",
+                12.5,
+                Length::FillPortion(1),
+                ScrollableEditorColors::from_palette(p),
+                Some(iced::widget::Id::new("mask_input_editor")),
+                Some(iced::widget::Id::new("mask_input_scroll")),
+                Message::MaskInputAction,
+                Some(Message::FocusTextEditor(iced::widget::Id::new("mask_input_editor"))),
+                None,
+            ),
             text(mask_info).size(11).color(p.muted),
-            text_editor(mask_output)
-                .placeholder("脱敏后结果...")
-                .on_action(Message::MaskOutputAction)
-                .size(12.5)
-                .height(Length::FillPortion(1))
-                .style(editor_style(p)),
+            scrollable_text_editor(
+                mask_output,
+                "脱敏后结果...",
+                12.5,
+                Length::FillPortion(1),
+                ScrollableEditorColors::from_palette(p),
+                Some(iced::widget::Id::new("mask_output_editor")),
+                Some(iced::widget::Id::new("mask_output_scroll")),
+                Message::MaskOutputAction,
+                Some(Message::FocusTextEditor(iced::widget::Id::new("mask_output_editor"))),
+                None,
+            ),
             button(text("复制脱敏结果").size(12.5))
                 .padding([6, 12])
                 .width(Length::Fill)
@@ -182,12 +206,18 @@ pub fn view<'a>(
                 .width(Length::Fill)
                 .style(secondary_btn_style(p))
                 .on_press(Message::StatsPasteFromClipboard),
-            text_editor(stats_input)
-                .placeholder("输入或粘贴公文段落实时统计字数...")
-                .on_action(Message::StatsInputAction)
-                .size(12.5)
-                .height(Length::Fill)
-                .style(editor_style(p)),
+            scrollable_text_editor(
+                stats_input,
+                "输入或粘贴公文段落实时统计字数...",
+                12.5,
+                Length::Fill,
+                ScrollableEditorColors::from_palette(p),
+                Some(iced::widget::Id::new("stats_input_editor")),
+                Some(iced::widget::Id::new("stats_input_scroll")),
+                Message::StatsInputAction,
+                Some(Message::FocusTextEditor(iced::widget::Id::new("stats_input_editor"))),
+                None,
+            ),
             container(
                 text(format!(
                     "总字符：{}  |  非空白：{}  |  中文汉字：{}\n英文/数字词：{}  |  总行数：{}  |  段落数：{}",

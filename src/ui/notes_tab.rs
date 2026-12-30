@@ -5,9 +5,9 @@ use crate::core::database::NoteItem;
 use crate::ui::icons::ui_svg_icon;
 use crate::ui::messages::Message;
 use crate::ui::theme::{
-    ThemePalette, card_action_btn_style, checkbox_style, editor_style, input_style,
-    list_item_btn_style, parse_hex_color, primary_btn_style, secondary_btn_style, swatch_btn_style,
-    warning_banner_style,
+    ScrollableEditorColors, ThemePalette, card_action_btn_style, checkbox_style, input_style,
+    list_item_btn_style, parse_hex_color, primary_btn_style, scrollable_text_editor,
+    secondary_btn_style, swatch_btn_style, warning_banner_style,
 };
 use chrono::{DateTime, Local};
 use iced::widget::{
@@ -331,13 +331,20 @@ pub fn view<'a>(
             .height(Length::Fill)
             .into()
         } else {
-            text_editor(text_content)
-                .placeholder("在此记录便签内容，输入即自动保存（无需 Ctrl+S）...")
-                .on_action(Message::NoteTextAction)
-                .size(13)
-                .height(Length::Fill)
-                .style(editor_style(p))
-                .into()
+            let ed_id = iced::widget::Id::new("main_note_editor");
+            let sc_id = iced::widget::Id::new("main_note_scroll");
+            scrollable_text_editor(
+                text_content,
+                "在此记录便签内容，输入即自动保存（无需 Ctrl+S）...",
+                13.0,
+                Length::Fill,
+                ScrollableEditorColors::from_palette(p),
+                Some(ed_id.clone()),
+                Some(sc_id),
+                Message::NoteTextAction,
+                Some(Message::FocusTextEditor(ed_id)),
+                None,
+            )
         };
         root = root.push(container(body).height(Length::Fill).width(Length::Fill));
 

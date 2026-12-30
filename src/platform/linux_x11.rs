@@ -7,8 +7,8 @@ use crate::core::logger;
 use crate::core::text_tools::strip_html_to_plain;
 use crate::platform::linux_tray::{LinuxTrayHandle, play_linux_alert_sound, send_linux_notification};
 use crate::platform::{
-    PlatformBackend, PlatformCapabilities, PlatformEvent, encode_uri_list, normalize_image_to_png,
-    parse_hotkey_string, parse_uri_list,
+    PlatformBackend, PlatformCapabilities, PlatformEvent, SharedClipDedup, encode_uri_list,
+    normalize_image_to_png, parse_hotkey_string, parse_uri_list,
 };
 use std::collections::{HashMap, HashSet};
 use std::os::fd::AsRawFd;
@@ -50,9 +50,16 @@ struct Atoms {
     targets: Atom,
     utf8_string: Atom,
     string: Atom,
+    text_atom: Atom,
     text_plain_utf8: Atom,
+    text_plain_utf8_upper: Atom,
+    text_plain_utf8_sp: Atom,
+    text_plain_utf8_sp_upper: Atom,
     text_plain: Atom,
     text_html: Atom,
+    text_html_utf8: Atom,
+    text_rtf: Atom,
+    app_rtf: Atom,
     text_uri_list: Atom,
     image_png: Atom,
     image_bmp: Atom,
@@ -62,6 +69,7 @@ struct Atoms {
     clipboard_manager: Atom,
     save_targets: Atom,
     password_hint: Atom,
+    self_marker: Atom,
 }
 
 impl Atoms {
@@ -74,9 +82,16 @@ impl Atoms {
             targets: g(b"TARGETS")?,
             utf8_string: g(b"UTF8_STRING")?,
             string: AtomEnum::STRING.into(),
+            text_atom: g(b"TEXT")?,
             text_plain_utf8: g(b"text/plain;charset=utf-8")?,
+            text_plain_utf8_upper: g(b"text/plain;charset=UTF-8")?,
+            text_plain_utf8_sp: g(b"text/plain; charset=utf-8")?,
+            text_plain_utf8_sp_upper: g(b"text/plain; charset=UTF-8")?,
             text_plain: g(b"text/plain")?,
             text_html: g(b"text/html")?,
+            text_html_utf8: g(b"text/html;charset=utf-8")?,
+            text_rtf: g(b"text/rtf")?,
+            app_rtf: g(b"application/rtf")?,
             text_uri_list: g(b"text/uri-list")?,
             image_png: g(b"image/png")?,
             image_bmp: g(b"image/bmp")?,
@@ -86,6 +101,7 @@ impl Atoms {
             clipboard_manager: g(b"CLIPBOARD_MANAGER")?,
             save_targets: g(b"SAVE_TARGETS")?,
             password_hint: g(b"x-kde-passwordManagerHint")?,
+            self_marker: g(b"application/x-jian-note-internal")?,
         })
     }
 }
@@ -112,7 +128,22 @@ impl X11ClipboardService {
         event_tx: mpsc::UnboundedSender<PlatformEvent>,
         emit_active_status: bool,
     ) -> Option<Self> {
-        Self::start_with_focus_tracker(event_tx, emit_active_status, None, None)
+        Self::start_internal(
+            event_tx,
+            emit_active_status,
+            None,
+            None,
+            SharedClipDedup::new(),
+            "x11",
+        )
+    }
+
+    /// Start an XWayland companion clipboard listener that shares deduplication with Wayland.
+    pub fn start_co_listener(
+        event_tx: mpsc::UnboundedSender<PlatformEvent>,
+        shared_dedup: SharedClipDedup,
+    ) -> Option<Self> {
+        Self::start_internal(event_tx, false, None, None, shared_dedup, "xwayland")
     }
 
     pub fn start_with_focus_tracker(
@@ -120,6 +151,24 @@ impl X11ClipboardService {
         emit_active_status: bool,
         prev_active_win: Option<Arc<AtomicU32>>,
         own_windows: Option<Arc<Mutex<HashSet<Window>>>>,
+    ) -> Option<Self> {
+        Self::start_internal(
+            event_tx,
+            emit_active_status,
+            prev_active_win,
+            own_windows,
+            SharedClipDedup::new(),
+            "x11",
+        )
+    }
+
+    fn start_internal(
+        event_tx: mpsc::UnboundedSender<PlatformEvent>,
+        emit_active_status: bool,
+        prev_active_win: Option<Arc<AtomicU32>>,
+        own_windows: Option<Arc<Mutex<HashSet<Window>>>>,
+        shared_dedup: SharedClipDedup,
+        channel_tag: &'static str,
     ) -> Option<Self> {
         // Test initial X11 connect before claiming success
         let (conn, screen_num) = RustConnection::connect(None).ok()?;
@@ -131,7 +180,7 @@ impl X11ClipboardService {
         let stop_cl = stop.clone();
 
         std::thread::Builder::new()
-            .name("x11-clipboard-svc".into())
+            .name(format!("{channel_tag}-clipboard-svc"))
             .spawn(move || {
                 run_x11_clipboard_loop(
                     conn,
@@ -143,6 +192,8 @@ impl X11ClipboardService {
                     emit_active_status,
                     prev_active_win,
                     own_windows,
+                    shared_dedup,
+                    channel_tag,
                 );
             })
             .ok()?;
@@ -180,6 +231,7 @@ impl X11ClipboardService {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_x11_clipboard_loop(
     conn: RustConnection,
     screen_num: usize,
@@ -190,6 +242,8 @@ fn run_x11_clipboard_loop(
     emit_active_status: bool,
     prev_active_win: Option<Arc<AtomicU32>>,
     own_windows: Option<Arc<Mutex<HashSet<Window>>>>,
+    shared_dedup: SharedClipDedup,
+    channel_tag: &'static str,
 ) {
     let Some(atoms) = Atoms::intern(&conn) else {
         return;
@@ -264,9 +318,11 @@ fn run_x11_clipboard_loop(
 
     let mut owned_data: Option<X11WriteData> = None;
     let mut incr_transfers: HashMap<(Window, Atom), IncrTransfer> = HashMap::new();
-    let mut last_fp = String::new();
+    logger::log_info(format!(
+        "Clipboard[{channel_tag}] listener ready (xfixes={has_xfixes})"
+    ));
     if let Some(init) = read_x11_clipboard(&conn, win, &atoms) {
-        last_fp = init.content_hash();
+        shared_dedup.mark_seen(&init.content_hash());
     }
 
     let mut last_poll = Instant::now();
@@ -292,6 +348,8 @@ fn run_x11_clipboard_loop(
                     return;
                 }
                 ClipCmd::Write(data, reply) => {
+                    let fp = x11_write_to_payload(&data).content_hash();
+                    shared_dedup.mark_seen(&fp);
                     owned_data = Some(data);
                     let ok = conn
                         .set_selection_owner(win, atoms.clipboard, x11rb::CURRENT_TIME)
@@ -306,7 +364,7 @@ fn run_x11_clipboard_loop(
                         read_x11_clipboard(&conn, win, &atoms)
                     };
                     if let Some(ref p) = payload {
-                        last_fp = p.content_hash();
+                        shared_dedup.mark_seen(&p.content_hash());
                         let _ = event_tx.send(PlatformEvent::ClipboardCaptured(p.clone()));
                     }
                     let _ = reply.send(payload);
@@ -402,8 +460,13 @@ fn run_x11_clipboard_loop(
             if !paused.load(Ordering::Relaxed) && owned_data.is_none() {
                 if let Some(payload) = read_x11_clipboard(&conn, win, &atoms) {
                     let fp = payload.content_hash();
-                    if fp != last_fp {
-                        last_fp = fp;
+                    if shared_dedup.accept_if_new(&fp) {
+                        let kind = match &payload {
+                            ClipboardPayload::Text(_) => "text",
+                            ClipboardPayload::Image { .. } => "image",
+                            ClipboardPayload::Files(_) => "files",
+                        };
+                        logger::log_info(format!("Clipboard[{channel_tag}] captured kind={kind}"));
                         let _ = event_tx.send(PlatformEvent::ClipboardCaptured(payload));
                     }
                 }
@@ -496,14 +559,16 @@ fn handle_selection_request(
             let offered: Vec<Atom> = match data {
                 X11WriteData::Text(_) => vec![
                     atoms.targets,
+                    atoms.self_marker,
                     atoms.utf8_string,
                     atoms.text_plain_utf8,
                     atoms.text_plain,
                     atoms.string,
                 ],
-                X11WriteData::ImagePng(_) => vec![atoms.targets, atoms.image_png],
+                X11WriteData::ImagePng(_) => vec![atoms.targets, atoms.self_marker, atoms.image_png],
                 X11WriteData::Files(_) => vec![
                     atoms.targets,
+                    atoms.self_marker,
                     atoms.text_uri_list,
                     atoms.utf8_string,
                     atoms.text_plain_utf8,
@@ -523,29 +588,42 @@ fn handle_selection_request(
                 notify_prop = property;
             }
         } else {
-            let bytes_opt: Option<(Atom, Vec<u8>)> = match data {
-                X11WriteData::Text(t)
-                    if req.target == atoms.utf8_string
-                        || req.target == atoms.text_plain_utf8
-                        || req.target == atoms.text_plain
-                        || req.target == atoms.string =>
-                {
-                    Some((req.target, t.as_bytes().to_vec()))
+            let bytes_opt: Option<(Atom, Vec<u8>)> = if req.target == atoms.self_marker {
+                Some((atoms.self_marker, b"1".to_vec()))
+            } else {
+                match data {
+                    X11WriteData::Text(t)
+                        if req.target == atoms.utf8_string
+                            || req.target == atoms.text_plain_utf8
+                            || req.target == atoms.text_plain_utf8_upper
+                            || req.target == atoms.text_plain_utf8_sp
+                            || req.target == atoms.text_plain_utf8_sp_upper
+                            || req.target == atoms.text_plain
+                            || req.target == atoms.text_atom
+                            || req.target == atoms.string =>
+                    {
+                        Some((req.target, t.as_bytes().to_vec()))
+                    }
+                    X11WriteData::ImagePng(png) if req.target == atoms.image_png => {
+                        Some((atoms.image_png, png.clone()))
+                    }
+                    X11WriteData::Files(paths) if req.target == atoms.text_uri_list => {
+                        Some((atoms.text_uri_list, encode_uri_list(paths).into_bytes()))
+                    }
+                    X11WriteData::Files(paths)
+                        if req.target == atoms.utf8_string
+                            || req.target == atoms.text_plain_utf8
+                            || req.target == atoms.text_plain_utf8_upper
+                            || req.target == atoms.text_plain_utf8_sp
+                            || req.target == atoms.text_plain_utf8_sp_upper
+                            || req.target == atoms.text_plain
+                            || req.target == atoms.text_atom
+                            || req.target == atoms.string =>
+                    {
+                        Some((req.target, paths.join("\n").into_bytes()))
+                    }
+                    _ => None,
                 }
-                X11WriteData::ImagePng(png) if req.target == atoms.image_png => {
-                    Some((atoms.image_png, png.clone()))
-                }
-                X11WriteData::Files(paths) if req.target == atoms.text_uri_list => {
-                    Some((atoms.text_uri_list, encode_uri_list(paths).into_bytes()))
-                }
-                X11WriteData::Files(paths)
-                    if req.target == atoms.utf8_string
-                        || req.target == atoms.text_plain_utf8
-                        || req.target == atoms.string =>
-                {
-                    Some((req.target, paths.join("\n").into_bytes()))
-                }
-                _ => None,
             };
 
             if let Some((target_atom, bytes)) = bytes_opt {
@@ -719,19 +797,19 @@ fn read_x11_clipboard(
         return None;
     }
 
-    // Query TARGETS list
+    // Query TARGETS list (generous 1000ms timeout for ARM64 + dde-clipboard / WPS contention)
     let targets: Vec<Atom> = if let Some(raw) =
-        request_selection_bytes(conn, win, atoms, atoms.targets, Duration::from_millis(600))
+        request_selection_bytes(conn, win, atoms, atoms.targets, Duration::from_millis(1000))
     {
         raw.chunks_exact(4)
             .map(|c| u32::from_ne_bytes([c[0], c[1], c[2], c[3]]))
             .collect()
     } else {
-        vec![atoms.utf8_string, atoms.string]
+        vec![atoms.utf8_string, atoms.text_plain_utf8, atoms.text_plain, atoms.string]
     };
 
-    // Skip secret/password-manager selections (KeePassXC / KDE / browser password copy)
-    if targets.contains(&atoms.password_hint) {
+    // Skip our own mirrored selections and secret/password-manager selections
+    if targets.contains(&atoms.self_marker) || targets.contains(&atoms.password_hint) {
         return None;
     }
 
@@ -751,52 +829,92 @@ fn read_x11_clipboard(
         }
     }
 
-    // 2. Images (`image/png`, `image/bmp`, `image/jpeg`)
-    for img_atom in [atoms.image_png, atoms.image_bmp, atoms.image_jpeg] {
-        if targets.contains(&img_atom)
-            && let Some(raw) =
-                request_selection_bytes(conn, win, atoms, img_atom, Duration::from_millis(2000))
-            && let Some((png_bytes, width, height)) = normalize_image_to_png(&raw)
-        {
-            return Some(ClipboardPayload::Image {
-                png_bytes,
-                width,
-                height,
-            });
-        }
-    }
-
-    // 3. Plain text (`UTF8_STRING`, `text/plain;charset=utf-8`, `text/plain`, `STRING`)
-    for txt_atom in [
+    let text_atoms = [
         atoms.utf8_string,
         atoms.text_plain_utf8,
+        atoms.text_plain_utf8_upper,
+        atoms.text_plain_utf8_sp,
+        atoms.text_plain_utf8_sp_upper,
         atoms.text_plain,
+        atoms.text_atom,
         atoms.string,
-    ] {
-        if targets.contains(&txt_atom)
-            && let Some(raw) =
-                request_selection_bytes(conn, win, atoms, txt_atom, Duration::from_millis(800))
-        {
-            let text = String::from_utf8_lossy(&raw).into_owned();
-            if !text.trim().is_empty() {
-                return Some(ClipboardPayload::Text(text));
+    ];
+    let html_atoms = [atoms.text_html_utf8, atoms.text_html];
+    let img_atoms = [atoms.image_png, atoms.image_bmp, atoms.image_jpeg];
+
+    let has_plain = text_atoms.iter().any(|a| targets.contains(a));
+    let has_rich = html_atoms.iter().any(|a| targets.contains(a))
+        || targets.contains(&atoms.text_rtf)
+        || targets.contains(&atoms.app_rtf);
+
+    let try_read_images = || -> Option<ClipboardPayload> {
+        for img_atom in img_atoms {
+            if targets.contains(&img_atom)
+                && let Some(raw) =
+                    request_selection_bytes(conn, win, atoms, img_atom, Duration::from_millis(2000))
+                && let Some((png_bytes, width, height)) = normalize_image_to_png(&raw)
+            {
+                return Some(ClipboardPayload::Image {
+                    png_bytes,
+                    width,
+                    height,
+                });
             }
         }
-    }
+        None
+    };
 
-    // 4. Rich text (`text/html`) stripped to plain
-    if targets.contains(&atoms.text_html)
-        && let Some(raw) = request_selection_bytes(
-            conn,
-            win,
-            atoms,
-            atoms.text_html,
-            Duration::from_millis(800),
-        )
-    {
-        let plain = strip_html_to_plain(&String::from_utf8_lossy(&raw));
-        if !plain.is_empty() {
-            return Some(ClipboardPayload::Text(plain));
+    let try_read_text = || -> Option<ClipboardPayload> {
+        for txt_atom in text_atoms {
+            if targets.contains(&txt_atom)
+                && let Some(raw) =
+                    request_selection_bytes(conn, win, atoms, txt_atom, Duration::from_millis(900))
+            {
+                let text = String::from_utf8_lossy(&raw).into_owned();
+                if !text.trim().is_empty() {
+                    return Some(ClipboardPayload::Text(text));
+                }
+            }
+        }
+        None
+    };
+
+    let try_read_html = || -> Option<ClipboardPayload> {
+        for html_atom in html_atoms {
+            if targets.contains(&html_atom)
+                && let Some(raw) =
+                    request_selection_bytes(conn, win, atoms, html_atom, Duration::from_millis(900))
+            {
+                let plain = strip_html_to_plain(&String::from_utf8_lossy(&raw));
+                if !plain.is_empty() {
+                    return Some(ClipboardPayload::Text(plain));
+                }
+            }
+        }
+        None
+    };
+
+    // Smart rich-text priority: when WPS/Firefox offers both plain text and rich HTML/RTF
+    // alongside optional preview images, read plain text first, then HTML, then images.
+    if has_plain && has_rich {
+        if let Some(p) = try_read_text() {
+            return Some(p);
+        }
+        if let Some(p) = try_read_html() {
+            return Some(p);
+        }
+        if let Some(p) = try_read_images() {
+            return Some(p);
+        }
+    } else {
+        if let Some(p) = try_read_images() {
+            return Some(p);
+        }
+        if let Some(p) = try_read_text() {
+            return Some(p);
+        }
+        if let Some(p) = try_read_html() {
+            return Some(p);
         }
     }
 

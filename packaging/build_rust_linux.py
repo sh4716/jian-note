@@ -27,13 +27,14 @@ import subprocess
 import sys
 import tarfile
 import time
+import urllib.request
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
 APP_NAME = "jian-note"
 APP_DISPLAY_NAME = "剪笺"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 RUST_ROOT = SCRIPT_DIR.parent
@@ -326,16 +327,209 @@ def _build_postrm() -> bytes:
     ).encode("utf-8")
 
 
+def _build_user_install_sh() -> bytes:
+    return (
+        "#!/bin/sh\n"
+        "# 免 sudo 用户级安装脚本（无需 root 权限、无需 FUSE）\n"
+        "set -eu\n"
+        'SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"\n'
+        'BIN_DIR="$HOME/.local/bin"\n'
+        'APP_DIR="$HOME/.local/share/applications"\n'
+        'ICON_DIR="$HOME/.local/share/icons/hicolor/scalable/apps"\n'
+        'mkdir -p "$BIN_DIR" "$APP_DIR" "$ICON_DIR"\n'
+        f'cp -f "$SCRIPT_DIR/{APP_NAME}" "$BIN_DIR/{APP_NAME}"\n'
+        f'chmod 755 "$BIN_DIR/{APP_NAME}"\n'
+        f'if [ -f "$SCRIPT_DIR/{APP_NAME}.svg" ]; then\n'
+        f'    cp -f "$SCRIPT_DIR/{APP_NAME}.svg" "$ICON_DIR/{APP_NAME}.svg"\n'
+        "fi\n"
+        f'cat > "$APP_DIR/{APP_NAME}.desktop" <<EOF\n'
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        f"Name={APP_DISPLAY_NAME}\n"
+        f"Name[zh_CN]={APP_DISPLAY_NAME}\n"
+        "Comment=纯离线桌面便签、待办清单与剪贴板历史工具\n"
+        f'Exec="$BIN_DIR/{APP_NAME}"\n'
+        f"Icon=$ICON_DIR/{APP_NAME}.svg\n"
+        "Terminal=false\n"
+        "Categories=Utility;Office;\n"
+        f"StartupWMClass={APP_NAME}\n"
+        "EOF\n"
+        f'chmod 755 "$APP_DIR/{APP_NAME}.desktop"\n'
+        'desk=""\n'
+        '[ -d "$HOME/桌面" ] && desk="$HOME/桌面"\n'
+        '[ -z "$desk" ] && [ -d "$HOME/Desktop" ] && desk="$HOME/Desktop"\n'
+        'if [ -n "$desk" ]; then\n'
+        f'    cp -f "$APP_DIR/{APP_NAME}.desktop" "$desk/{APP_NAME}.desktop"\n'
+        f'    chmod 755 "$desk/{APP_NAME}.desktop"\n'
+        f'    command -v gio >/dev/null 2>&1 && gio set "$desk/{APP_NAME}.desktop" metadata::trusted true 2>/dev/null || true\n'
+        "fi\n"
+        'command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q "$APP_DIR" || true\n'
+        f'echo "[OK] 已免 sudo 安装到 $BIN_DIR/{APP_NAME}，可直接从应用菜单或桌面启动！"\n'
+    ).encode("utf-8")
+
+
+def _build_user_uninstall_sh() -> bytes:
+    return (
+        "#!/bin/sh\n"
+        "# 免 sudo 用户级卸载脚本（不删除你的本地便签与剪贴板数据）\n"
+        "set -eu\n"
+        f'pkill -TERM -x "{APP_NAME}" 2>/dev/null || true\n'
+        f'rm -f "$HOME/.local/bin/{APP_NAME}" \\\n'
+        f'      "$HOME/.local/share/applications/{APP_NAME}.desktop" \\\n'
+        f'      "$HOME/.local/share/icons/hicolor/scalable/apps/{APP_NAME}.svg" \\\n'
+        f'      "$HOME/桌面/{APP_NAME}.desktop" \\\n'
+        f'      "$HOME/Desktop/{APP_NAME}.desktop"\n'
+        'command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q "$HOME/.local/share/applications" || true\n'
+        'echo "[OK] 已卸载程序与快捷方式（用户数据目录 ~/.local/share/jian-note 已保留）。"\n'
+    ).encode("utf-8")
+
+
+def _ensure_appimage_runtime(arch: str, runtime_override: str) -> Optional[Path]:
+    if runtime_override:
+        p = Path(runtime_override).expanduser().resolve()
+        return p if p.is_file() else None
+    cache_dir = SCRIPT_DIR / ".cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    runtime_name = f"runtime-{arch}"
+    cached = cache_dir / runtime_name
+    if cached.is_file() and cached.stat().st_size > 64 * 1024:
+        return cached
+    url = f"https://github.com/AppImage/type2-runtime/releases/download/continuous/{runtime_name}"
+    print(f"[APPIMAGE] Downloading static type2-runtime: {url}")
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": f"{APP_NAME}-packager/1.0"})
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            data = resp.read()
+        if len(data) < 64 * 1024 or data[:4] != ELF_MAGIC:
+            print(f"[APPIMAGE] Downloaded runtime invalid ({len(data)} bytes)")
+            return None
+        cached.write_bytes(data)
+        return cached
+    except Exception as e:
+        print(f"[APPIMAGE] Failed to download {runtime_name}: {e}")
+        return None
+
+
+def build_appimage(
+    bin_path: Path,
+    out_dir: Path,
+    arch: str,
+    runtime_override: str = "",
+) -> Optional[Path]:
+    """Assemble a standard Type-2 AppImage (static type2-runtime + SquashFS AppDir)."""
+    mksquashfs = shutil.which("mksquashfs")
+    if not mksquashfs:
+        print(
+            "[APPIMAGE] 未找到 `mksquashfs`（请在 Linux/WSL 下安装 `squashfs-tools` 后重试，"
+            "或使用 GitHub Actions release.yml 自动构建 AppImage）。"
+        )
+        return None
+
+    runtime_path = _ensure_appimage_runtime(arch, runtime_override)
+    if not runtime_path:
+        return None
+
+    appdir = out_dir / f"{APP_NAME}-{arch}.AppDir"
+    if appdir.exists():
+        shutil.rmtree(appdir)
+    (appdir / "usr" / "bin").mkdir(parents=True, exist_ok=True)
+    (appdir / "usr" / "share" / "applications").mkdir(parents=True, exist_ok=True)
+    (appdir / "usr" / "share" / "icons" / "hicolor" / "scalable" / "apps").mkdir(
+        parents=True, exist_ok=True
+    )
+
+    dst_bin = appdir / "usr" / "bin" / APP_NAME
+    shutil.copy2(bin_path, dst_bin)
+    dst_bin.chmod(0o755)
+
+    apprun = appdir / "AppRun"
+    apprun.write_bytes(
+        (
+            "#!/bin/sh\n"
+            'HERE="$(dirname "$(readlink -f "$0")")"\n'
+            f'exec "$HERE/usr/bin/{APP_NAME}" "$@"\n'
+        ).encode("utf-8")
+    )
+    apprun.chmod(0o755)
+
+    desktop_txt = (
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        f"Name={APP_DISPLAY_NAME}\n"
+        f"Name[zh_CN]={APP_DISPLAY_NAME}\n"
+        "Comment=纯离线桌面便签、待办清单与剪贴板历史工具\n"
+        f"Exec={APP_NAME}\n"
+        f"Icon={APP_NAME}\n"
+        "Terminal=false\n"
+        "Categories=Utility;Office;\n"
+        f"StartupWMClass={APP_NAME}\n"
+    )
+    (appdir / f"{APP_NAME}.desktop").write_bytes(desktop_txt.encode("utf-8"))
+    (appdir / "usr" / "share" / "applications" / f"{APP_NAME}.desktop").write_bytes(
+        desktop_txt.encode("utf-8")
+    )
+
+    icon_src = SCRIPT_DIR / f"{APP_NAME}.svg"
+    if icon_src.is_file():
+        shutil.copy2(icon_src, appdir / f"{APP_NAME}.svg")
+        shutil.copy2(icon_src, appdir / ".DirIcon")
+        shutil.copy2(
+            icon_src,
+            appdir / "usr" / "share" / "icons" / "hicolor" / "scalable" / "apps" / f"{APP_NAME}.svg",
+        )
+
+    sqfs_path = out_dir / f"{APP_NAME}-{APP_VERSION}-{arch}.squashfs"
+    if sqfs_path.exists():
+        sqfs_path.unlink()
+
+    cmd = [
+        mksquashfs,
+        str(appdir),
+        str(sqfs_path),
+        "-root-owned",
+        "-noappend",
+        "-comp",
+        "gzip",
+        "-b",
+        "131072",
+    ]
+    print(f"[APPIMAGE] Running: {' '.join(cmd)}")
+    subprocess.run(cmd, check=True)
+
+    appimage_path = out_dir / f"{APP_NAME}-{APP_VERSION}-{arch}.AppImage"
+    with open(appimage_path, "wb") as out_f:
+        out_f.write(runtime_path.read_bytes())
+        out_f.write(sqfs_path.read_bytes())
+    appimage_path.chmod(0o755)
+    sqfs_path.unlink(missing_ok=True)
+    shutil.rmtree(appdir, ignore_errors=True)
+    return appimage_path
+
+
 def build_tar_and_deb(bundle_dir: Path, out_dir: Path, arch: str) -> Tuple[Path, Path]:
     deb_arch = DEB_ARCH_MAP[arch]
     mtime = int(time.time())
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    def _tar_filter(ti: tarfile.TarInfo) -> tarfile.TarInfo:
+        base = ti.name.rsplit("/", 1)[-1]
+        if ti.isdir():
+            ti.mode = 0o755
+        elif base in (APP_NAME, "install-user.sh", "uninstall-user.sh"):
+            ti.mode = 0o755
+        else:
+            ti.mode = 0o644
+        return _normalize_tarinfo(ti)
+
     tar_path = out_dir / f"{APP_NAME}-{APP_VERSION}-linux-{arch}.tar.gz"
     with tarfile.open(tar_path, "w:gz", compresslevel=6) as tf:
-        tf.add(bundle_dir, arcname=APP_NAME)
+        tf.add(bundle_dir, arcname=APP_NAME, filter=_tar_filter)
 
-    total_bytes = sum(p.stat().st_size for p in bundle_dir.rglob("*") if p.is_file())
+    total_bytes = sum(
+        p.stat().st_size
+        for p in bundle_dir.rglob("*")
+        if p.is_file() and p.name not in ("install-user.sh", "uninstall-user.sh")
+    )
     installed_kb = max(1, total_bytes // 1024)
 
     control_txt = (
@@ -385,6 +579,8 @@ def build_tar_and_deb(bundle_dir: Path, out_dir: Path, arch: str) -> Tuple[Path,
 
         ensure_dir(f"./opt/{APP_NAME}")
         for item in sorted(bundle_dir.rglob("*"), key=lambda p: p.relative_to(bundle_dir).parts):
+            if item.name in ("install-user.sh", "uninstall-user.sh"):
+                continue
             rel_posix = item.relative_to(bundle_dir).as_posix()
             arcname = f"./opt/{APP_NAME}/{rel_posix}"
             parent = f"./opt/{APP_NAME}/{rel_posix.rsplit('/', 1)[0]}" if "/" in rel_posix else f"./opt/{APP_NAME}"
@@ -477,6 +673,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--max-glibc", default="2.28", help="ELF 审计允许的 GLIBC 上限（默认 2.28，覆盖 UOS 1043/1060/1070）")
     parser.add_argument("--output-dir", default=str(RUST_ROOT / "dist"))
     parser.add_argument("--audit-only", action="store_true", help="仅执行 ELF 审计不打包")
+    parser.add_argument("--appimage", action="store_true", help="同时生成免 sudo 单文件 Type-2 .AppImage")
+    parser.add_argument("--appimage-runtime", default="", help="本地 AppImage type2-runtime 路径（可选，留空自动下载）")
     args = parser.parse_args(argv)
 
     triple = RUST_TRIPLE_MAP[args.arch]
@@ -529,6 +727,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     if icon_src.is_file():
         shutil.copy2(icon_src, bundle_dir / "jian-note.svg")
 
+    # Include zero-sudo user-level install/uninstall helpers inside the portable bundle
+    user_inst = bundle_dir / "install-user.sh"
+    user_inst.write_bytes(_build_user_install_sh())
+    user_inst.chmod(0o755)
+    user_uninst = bundle_dir / "uninstall-user.sh"
+    user_uninst.write_bytes(_build_user_uninstall_sh())
+    user_uninst.chmod(0o755)
+
     assets_src = RUST_ROOT / "assets"
     if assets_src.is_dir():
         for qr_name in ("wechat_qr.png", "wechat_qr.jpg", "wechat_qr.jpeg"):
@@ -540,6 +746,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     tar_path, deb_path = build_tar_and_deb(bundle_dir, out_dir, args.arch)
     print(f"[BUILD] Portable .tar.gz : {tar_path} ({tar_path.stat().st_size / 1048576:.2f} MB)")
     print(f"[BUILD] Zero-dep .deb    : {deb_path} ({deb_path.stat().st_size / 1048576:.2f} MB)")
+
+    if args.appimage:
+        ai_path = build_appimage(bin_path, out_dir, args.arch, args.appimage_runtime)
+        if ai_path is None:
+            return 1
+        print(f"[BUILD] Single .AppImage : {ai_path} ({ai_path.stat().st_size / 1048576:.2f} MB)")
     return 0
 
 

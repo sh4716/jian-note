@@ -48,6 +48,19 @@ struct CliArgs {
     version: bool,
 }
 
+#[cfg(target_os = "windows")]
+fn show_windows_fatal_dialog(title: &str, body: &str) {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+
+    let t: Vec<u16> = OsStr::new(title).encode_wide().chain(std::iter::once(0)).collect();
+    let b: Vec<u16> = OsStr::new(body).encode_wide().chain(std::iter::once(0)).collect();
+    unsafe {
+        MessageBoxW(std::ptr::null_mut(), b.as_ptr(), t.as_ptr(), MB_OK | MB_ICONERROR);
+    }
+}
+
 fn main() -> std::process::ExitCode {
     let args = CliArgs::parse();
 
@@ -91,8 +104,11 @@ fn main() -> std::process::ExitCode {
     let db = match Database::open_at(&data_dir) {
         Ok(d) => d,
         Err(e) => {
+            let msg = format!("无法初始化本地数据库（{}）：{e}", data_dir.display());
             logger::log_error(format!("Database init failed: {e}"));
-            eprintln!("无法初始化本地数据库（{}）：{e}", data_dir.display());
+            eprintln!("{msg}");
+            #[cfg(target_os = "windows")]
+            show_windows_fatal_dialog("剪笺启动失败", &msg);
             return std::process::ExitCode::FAILURE;
         }
     };
@@ -123,7 +139,11 @@ fn main() -> std::process::ExitCode {
     match run_daemon(config) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("程序运行异常：{e}");
+            let msg = format!("程序运行异常：{e}");
+            logger::log_error(format!("Daemon exited with error: {e}"));
+            eprintln!("{msg}");
+            #[cfg(target_os = "windows")]
+            show_windows_fatal_dialog("剪笺运行异常", &msg);
             std::process::ExitCode::FAILURE
         }
     }

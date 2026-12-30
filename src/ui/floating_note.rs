@@ -3,11 +3,14 @@
 use crate::core::app_info::NOTE_COLORS;
 use crate::ui::icons::ui_svg_icon;
 use crate::ui::messages::{FloatingKey, FloatingNoteRuntime, Message};
-use crate::ui::theme::{hex, is_dark_hex, parse_hex_color, transparent_btn_style, with_alpha};
+use crate::ui::theme::{
+    ScrollableEditorColors, hex, is_dark_hex, parse_hex_color, scrollable_text_editor,
+    transparent_btn_style, with_alpha,
+};
 use iced::border::Radius;
 use iced::widget::{
     Column, Row, button, checkbox, column, container, mouse_area, row, scrollable, space, stack,
-    text, text_editor, text_input, tooltip,
+    text, text_input, tooltip,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Theme, Vector, window};
 use std::time::Duration;
@@ -463,6 +466,19 @@ pub fn view<'a>(
     // Body content (3 modes: single-todo card, full todo checklist, plain text)
     let body: Element<'a, Message> = if rt.todo_item_index.is_some() {
         let txt_color = if rt.single_todo_checked { muted_fg } else { fg };
+        let ed_id = iced::widget::Id::from(format!("float_single_ed_{}_{:?}", key.0, key.1));
+        let sc_key = format!("float_scroll_{}_{:?}", key.0, key.1);
+        let sc_id = iced::widget::Id::from(sc_key.clone());
+        let single_colors = ScrollableEditorColors::for_floating(
+            Color::TRANSPARENT,
+            Color::TRANSPARENT,
+            0.0,
+            0.0,
+            txt_color,
+            muted_fg,
+            sel_bg,
+            dark,
+        );
         row![
             checkbox(rt.single_todo_checked)
                 .on_toggle(move |v| Message::FloatingSingleTodoToggle(key, v))
@@ -484,18 +500,18 @@ pub fn view<'a>(
                         text_color: Some(fg),
                     }
                 }),
-            text_editor(&rt.single_todo_content)
-                .placeholder("输入待办内容，自动保存...")
-                .on_action(move |a| Message::FloatingSingleTodoAction(key, a))
-                .size(14)
-                .height(Length::Fill)
-                .style(move |_: &Theme, _| text_editor::Style {
-                    background: Background::Color(Color::TRANSPARENT),
-                    border: Border::default(),
-                    placeholder: muted_fg,
-                    value: txt_color,
-                    selection: sel_bg,
-                }),
+            scrollable_text_editor(
+                &rt.single_todo_content,
+                "输入待办内容，自动保存...",
+                14.0,
+                Length::Fill,
+                single_colors,
+                Some(ed_id.clone()),
+                Some(sc_id),
+                move |a| Message::FloatingSingleTodoAction(key, a),
+                Some(Message::FocusTextEditor(ed_id)),
+                None,
+            ),
         ]
         .spacing(8)
         .align_y(Alignment::Start)
@@ -599,23 +615,31 @@ pub fn view<'a>(
         .height(Length::Fill)
         .into()
     } else {
-        text_editor(&rt.text_content)
-            .placeholder("在此输入便签内容，自动保存...")
-            .on_action(move |a| Message::FloatingTextAction(key, a))
-            .size(13)
-            .height(Length::Fill)
-            .style(move |_: &Theme, _| text_editor::Style {
-                background: Background::Color(input_bg),
-                border: Border {
-                    color: border_col,
-                    width: 1.0,
-                    radius: Radius::from(5.0),
-                },
-                placeholder: muted_fg,
-                value: fg,
-                selection: sel_bg,
-            })
-            .into()
+        let ed_id = iced::widget::Id::from(format!("float_ed_{}_{:?}", key.0, key.1));
+        let sc_key = format!("float_scroll_{}_{:?}", key.0, key.1);
+        let sc_id = iced::widget::Id::from(sc_key.clone());
+        let note_colors = ScrollableEditorColors::for_floating(
+            input_bg,
+            border_col,
+            1.0,
+            5.0,
+            fg,
+            muted_fg,
+            sel_bg,
+            dark,
+        );
+        scrollable_text_editor(
+            &rt.text_content,
+            "在此输入便签内容，自动保存...",
+            13.0,
+            Length::Fill,
+            note_colors,
+            Some(ed_id.clone()),
+            Some(sc_id),
+            move |a| Message::FloatingTextAction(key, a),
+            Some(Message::FocusTextEditor(ed_id)),
+            None,
+        )
     };
 
     // Bottom status bar (draggable + bottom-right resize handle)

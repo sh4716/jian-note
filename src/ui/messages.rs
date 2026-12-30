@@ -187,6 +187,7 @@ pub enum Message {
     AboutCopyReset(bool), // true = url, false = env
 
     // Main window chrome & edge docking
+    FocusTextEditor(iced::widget::Id),
     DragWindow(window::Id),
     DragResizeWindow(window::Id, window::Direction),
     SwitchTab(ActiveTab),

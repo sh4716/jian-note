@@ -1,8 +1,10 @@
 //! Built-in 4 themes (exact palette parity with QSS themes) & Simplified Chinese font selection.
 
 use iced::border::Radius;
-use iced::widget::{button, checkbox, container, slider, text_editor, text_input};
-use iced::{Background, Border, Color, Font, Shadow, Theme, Vector};
+use iced::widget::{
+    button, checkbox, container, mouse_area, scrollable, slider, text_editor, text_input,
+};
+use iced::{Background, Border, Color, Element, Font, Length, Padding, Shadow, Theme, Vector};
 use std::sync::OnceLock;
 
 pub const THEMES: &[(&str, &str)] = &[
@@ -752,6 +754,7 @@ pub fn input_style(p: ThemePalette) -> impl Fn(&Theme, text_input::Status) -> te
     }
 }
 
+#[allow(dead_code)]
 pub fn editor_style(p: ThemePalette) -> impl Fn(&Theme, text_editor::Status) -> text_editor::Style {
     move |_, status| {
         let border_color = match status {
@@ -838,5 +841,494 @@ pub fn transparent_btn_style(
             shadow: Shadow::default(),
             snap: true,
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ScrollableEditorColors {
+    pub background: Color,
+    pub border_color: Color,
+    pub border_width: f32,
+    pub border_radius: f32,
+    pub text_color: Color,
+    pub placeholder_color: Color,
+    pub selection_color: Color,
+    pub scrollbar_rail: Color,
+    pub scrollbar_thumb: Color,
+    pub scrollbar_thumb_hover: Color,
+}
+
+impl ScrollableEditorColors {
+    pub fn from_palette(p: ThemePalette) -> Self {
+        Self {
+            background: p.input_bg,
+            border_color: p.input_border,
+            border_width: 1.0,
+            border_radius: 6.0,
+            text_color: p.fg,
+            placeholder_color: p.muted,
+            selection_color: p.selection_bg,
+            scrollbar_rail: if p.is_dark {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.05)
+            } else {
+                Color::from_rgba(0.0, 0.0, 0.0, 0.04)
+            },
+            scrollbar_thumb: if p.is_dark {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.24)
+            } else {
+                Color::from_rgba(0.0, 0.0, 0.0, 0.22)
+            },
+            scrollbar_thumb_hover: if p.is_dark {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.42)
+            } else {
+                Color::from_rgba(0.0, 0.0, 0.0, 0.38)
+            },
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn for_floating(
+        background: Color,
+        border_color: Color,
+        border_width: f32,
+        border_radius: f32,
+        text_color: Color,
+        placeholder_color: Color,
+        selection_color: Color,
+        dark: bool,
+    ) -> Self {
+        Self {
+            background,
+            border_color,
+            border_width,
+            border_radius,
+            text_color,
+            placeholder_color,
+            selection_color,
+            scrollbar_rail: if dark {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.06)
+            } else {
+                Color::from_rgba(0.0, 0.0, 0.0, 0.05)
+            },
+            scrollbar_thumb: if dark {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.26)
+            } else {
+                Color::from_rgba(0.15, 0.13, 0.11, 0.24)
+            },
+            scrollbar_thumb_hover: if dark {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.45)
+            } else {
+                Color::from_rgba(0.15, 0.13, 0.11, 0.42)
+            },
+        }
+    }
+}
+
+/// Multi-line text editor wrapped in a clipped `scrollable` with a slim themed vertical scrollbar.
+///
+/// Why this is critical on `iced 0.14` + `tiny-skia`:
+/// - `TextEditor` with `height(Length::Fill)` renders no scrollbar AND triggers an `iced_tiny_skia`
+///   clip-mask bypass (`physical_bounds.is_within(&clip_bounds) == true`), causing scrolled glyphs
+///   to bleed outside the box and stack/overlap at the top & bottom borders.
+/// - Wrapping `text_editor(...).height(Length::Shrink)` inside `scrollable` hands scrolling to
+///   `scrollable`, automatically renders a vertical scrollbar on overflow, and forces `tiny-skia`
+///   to apply pixel-exact `clip_mask` clipping on every frame.
+#[allow(clippy::too_many_arguments)]
+pub fn scrollable_text_editor<'a, Message: Clone + 'a>(
+    content: &'a text_editor::Content,
+    placeholder: &'a str,
+    font_size: f32,
+    height: Length,
+    colors: ScrollableEditorColors,
+    editor_id: Option<iced::widget::Id>,
+    scroll_id: Option<iced::widget::Id>,
+    on_action: impl Fn(text_editor::Action) -> Message + 'a,
+    on_focus_empty: Option<Message>,
+    on_scroll: Option<Box<dyn Fn(scrollable::Viewport) -> Message + 'a>>,
+) -> Element<'a, Message> {
+    let mut ed = text_editor(content)
+        .placeholder(placeholder)
+        .on_action(on_action)
+        .size(font_size)
+        .padding(Padding {
+            top: 5.0,
+            right: 8.0,
+            bottom: 5.0,
+            left: 6.0,
+        })
+        .height(Length::Shrink)
+        .style(move |_: &Theme, _| text_editor::Style {
+            background: Background::Color(Color::TRANSPARENT),
+            border: Border::default(),
+            placeholder: colors.placeholder_color,
+            value: colors.text_color,
+            selection: colors.selection_color,
+        });
+    if let Some(eid) = editor_id {
+        ed = ed.id(eid);
+    }
+
+    let mut sc = scrollable(ed)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::new()
+                .width(6)
+                .scroller_width(5)
+                .margin(1),
+        ))
+        .style(move |_: &Theme, status| {
+            let hovered = matches!(
+                status,
+                scrollable::Status::Hovered {
+                    is_vertical_scrollbar_hovered: true,
+                    ..
+                } | scrollable::Status::Dragged {
+                    is_vertical_scrollbar_dragged: true,
+                    ..
+                }
+            );
+            let rail = scrollable::Rail {
+                background: Some(Background::Color(colors.scrollbar_rail)),
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: Radius::from(3.0),
+                },
+                scroller: scrollable::Scroller {
+                    background: Background::Color(if hovered {
+                        colors.scrollbar_thumb_hover
+                    } else {
+                        colors.scrollbar_thumb
+                    }),
+                    border: Border {
+                        color: Color::TRANSPARENT,
+                        width: 0.0,
+                        radius: Radius::from(3.0),
+                    },
+                },
+            };
+            scrollable::Style {
+                container: container::Style::default(),
+                vertical_rail: rail,
+                horizontal_rail: rail,
+                gap: None,
+                auto_scroll: scrollable::AutoScroll {
+                    background: Background::Color(colors.background),
+                    border: Border {
+                        color: colors.border_color,
+                        width: 1.0,
+                        radius: Radius::from(12.0),
+                    },
+                    shadow: Shadow::default(),
+                    icon: colors.text_color,
+                },
+            }
+        });
+    if let Some(sid) = scroll_id {
+        sc = sc.id(sid);
+    }
+    if let Some(cb) = on_scroll {
+        sc = sc.on_scroll(cb);
+    }
+
+    let sc_el: Element<'a, Message> = sc.into();
+    let cur_pos = content.cursor().position;
+    let cur_line_len = content
+        .line(cur_pos.line)
+        .map(|l| l.text.len())
+        .unwrap_or(0);
+    let cursor_sig = (cur_pos.line, cur_pos.column, content.line_count(), cur_line_len);
+    let auto_follow: Element<'a, Message> = Element::new(AutoFollowCaretScroll {
+        content: sc_el,
+        cursor_sig,
+    });
+
+    let inner: Element<'a, Message> = if let Some(focus_msg) = on_focus_empty {
+        mouse_area(auto_follow)
+            .on_press(focus_msg)
+            .interaction(iced::mouse::Interaction::Text)
+            .into()
+    } else {
+        auto_follow
+    };
+
+    container(inner)
+        .width(Length::Fill)
+        .height(height)
+        .padding(Padding {
+            top: 1.0,
+            right: 2.0,
+            bottom: 1.0,
+            left: 1.0,
+        })
+        .style(move |_: &Theme| container::Style {
+            text_color: Some(colors.text_color),
+            background: Some(Background::Color(colors.background)),
+            border: Border {
+                color: colors.border_color,
+                width: colors.border_width,
+                radius: Radius::from(colors.border_radius),
+            },
+            shadow: Shadow::default(),
+            snap: true,
+        })
+        .into()
+}
+
+/// Wrapper around `Scrollable(TextEditor)` that keeps the real `cosmic-text` caret inside the
+/// scrollable viewport on any keyboard edit/navigation without ever fighting manual wheel/bar scrolling.
+struct AutoFollowCaretScroll<'a, Message> {
+    content: Element<'a, Message>,
+    cursor_sig: (usize, usize, usize, usize),
+}
+
+#[derive(Default)]
+struct AutoFollowCaretState {
+    last_cursor_sig: Option<(usize, usize, usize, usize)>,
+    pending_follow: bool,
+}
+
+impl<Message> iced::advanced::Widget<Message, Theme, iced::Renderer>
+    for AutoFollowCaretScroll<'_, Message>
+{
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        iced::advanced::widget::tree::Tag::of::<AutoFollowCaretState>()
+    }
+
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        iced::advanced::widget::tree::State::new(AutoFollowCaretState {
+            last_cursor_sig: Some(self.cursor_sig),
+            pending_follow: false,
+        })
+    }
+
+    fn size(&self) -> iced::Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> iced::Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn children(&self) -> Vec<iced::advanced::widget::Tree> {
+        vec![iced::advanced::widget::Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut iced::advanced::widget::Tree) {
+        let state = tree.state.downcast_mut::<AutoFollowCaretState>();
+        if let Some(prev) = state.last_cursor_sig {
+            if prev != self.cursor_sig {
+                state.last_cursor_sig = Some(self.cursor_sig);
+                state.pending_follow = true;
+            }
+        } else {
+            state.last_cursor_sig = Some(self.cursor_sig);
+        }
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) -> iced::advanced::layout::Node {
+        self.content
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::advanced::mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn iced::advanced::Clipboard,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        viewport: &iced::Rectangle,
+    ) {
+        let had_ime = shell.input_method().is_enabled();
+
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+
+        let is_redraw = matches!(
+            event,
+            iced::Event::Window(iced::window::Event::RedrawRequested(_))
+        );
+        if !is_redraw {
+            return;
+        }
+
+        let state = tree.state.downcast_mut::<AutoFollowCaretState>();
+        if !state.pending_follow {
+            return;
+        }
+        state.pending_follow = false;
+
+        if had_ime {
+            return;
+        }
+        let iced::advanced::InputMethod::Enabled { cursor: caret, .. } = *shell.input_method()
+        else {
+            return;
+        };
+
+        let vp = layout.bounds();
+        if vp.height <= 1.0 {
+            return;
+        }
+
+        let pad_bottom = 8.0;
+        let pad_top = 6.0;
+        let delta_y = if caret.y + caret.height + pad_bottom > vp.y + vp.height {
+            (caret.y + caret.height + pad_bottom) - (vp.y + vp.height)
+        } else if caret.y - pad_top < vp.y {
+            (caret.y - pad_top) - vp.y
+        } else {
+            0.0
+        };
+
+        if delta_y.abs() <= 0.5 {
+            return;
+        }
+
+        struct ScrollByDelta {
+            delta_y: f32,
+            applied_dy: f32,
+            done: bool,
+        }
+
+        impl iced::advanced::widget::Operation<()> for ScrollByDelta {
+            fn traverse(
+                &mut self,
+                operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<()>),
+            ) {
+                if !self.done {
+                    operate(self);
+                }
+            }
+
+            fn scrollable(
+                &mut self,
+                _id: Option<&iced::widget::Id>,
+                bounds: iced::Rectangle,
+                content_bounds: iced::Rectangle,
+                translation: iced::Vector,
+                state: &mut dyn iced::advanced::widget::operation::Scrollable,
+            ) {
+                if self.done {
+                    return;
+                }
+                self.done = true;
+                let max_scroll = (content_bounds.height - bounds.height).max(0.0);
+                let old_y = translation.y;
+                let new_y = (old_y + self.delta_y).clamp(0.0, max_scroll);
+                self.applied_dy = new_y - old_y;
+                if self.applied_dy.abs() > 0.25 {
+                    state.scroll_to(iced::widget::operation::AbsoluteOffset {
+                        x: None,
+                        y: Some(new_y),
+                    });
+                }
+            }
+        }
+
+        let mut scroll_op = ScrollByDelta {
+            delta_y,
+            applied_dy: 0.0,
+            done: false,
+        };
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, &mut scroll_op);
+
+        if scroll_op.applied_dy.abs() > 0.25 {
+            if let iced::advanced::InputMethod::Enabled {
+                cursor: ime_cursor, ..
+            } = shell.input_method_mut()
+            {
+                ime_cursor.y -= scroll_op.applied_dy;
+            }
+            shell.request_redraw();
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+    ) -> iced::advanced::mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &iced::Rectangle,
+        translation: iced::Vector,
+    ) -> Option<iced::advanced::overlay::Element<'b, Message, Theme, iced::Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
     }
 }

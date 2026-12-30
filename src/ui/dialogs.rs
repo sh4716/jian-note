@@ -19,14 +19,14 @@ use crate::ui::messages::{
 };
 use crate::ui::notes_tab::format_remind_full;
 use crate::ui::theme::{
-    AppThemeKey, THEMES, ThemePalette, card_action_btn_style, card_style, checkbox_style,
-    editor_style, group_box_style, input_style, pill_btn_style, primary_btn_style,
-    secondary_btn_style, slider_style,
+    AppThemeKey, ScrollableEditorColors, THEMES, ThemePalette, card_action_btn_style, card_style,
+    checkbox_style, group_box_style, input_style, pill_btn_style, primary_btn_style,
+    scrollable_text_editor, secondary_btn_style, slider_style,
 };
 use iced::border::Radius;
 use iced::widget::{
     Column, Row, button, checkbox, column, container, image, row, scrollable, slider, space, text,
-    text_editor, text_input,
+    text_input,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length, Shadow, Theme, window};
 use std::path::PathBuf;
@@ -843,14 +843,19 @@ pub fn view_snippet_editor<'a>(
         .align_y(Alignment::Center),
     );
     col = col.push(text("短语内容：").size(12));
-    col = col.push(
-        text_editor(&state.content)
-            .placeholder("输入点击后自动复制的固定文本内容...")
-            .on_action(Message::SnippetEditorContentAction)
-            .size(12.5)
-            .height(Length::Fill)
-            .style(editor_style(p)),
-    );
+    let snippet_ed_id = iced::widget::Id::new("snippet_content_editor");
+    col = col.push(scrollable_text_editor(
+        &state.content,
+        "输入点击后自动复制的固定文本内容...",
+        12.5,
+        Length::Fill,
+        ScrollableEditorColors::from_palette(p),
+        Some(snippet_ed_id.clone()),
+        Some(iced::widget::Id::new("snippet_content_scroll")),
+        Message::SnippetEditorContentAction,
+        Some(Message::FocusTextEditor(snippet_ed_id)),
+        None,
+    ));
 
     if let Some(ref err) = state.error_msg {
         col = col.push(text(err).size(11.5).color(p.danger));
@@ -1036,6 +1041,7 @@ pub fn view_text_preview<'a>(
     state: &'a TextPreviewState,
 ) -> Element<'a, Message> {
     let char_cnt = state.content.text().chars().count();
+    let preview_ed_id = iced::widget::Id::new("text_preview_editor");
     let content = column![
         row![
             text(&state.title).size(13.5),
@@ -1045,11 +1051,18 @@ pub fn view_text_preview<'a>(
                 .color(p.muted),
         ]
         .align_y(Alignment::Center),
-        text_editor(&state.content)
-            .on_action(Message::TextPreviewAction)
-            .size(13)
-            .height(Length::Fill)
-            .style(editor_style(p)),
+        scrollable_text_editor(
+            &state.content,
+            "",
+            13.0,
+            Length::Fill,
+            ScrollableEditorColors::from_palette(p),
+            Some(preview_ed_id.clone()),
+            Some(iced::widget::Id::new("text_preview_scroll")),
+            Message::TextPreviewAction,
+            Some(Message::FocusTextEditor(preview_ed_id)),
+            None,
+        ),
         row![
             button(text("公文洗稿并复制").size(12))
                 .padding([5, 10])

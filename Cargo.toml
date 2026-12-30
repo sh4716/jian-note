@@ -1,6 +1,6 @@
 [package]
 name = "jian-note"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 description = "剪笺 — 纯离线、零依赖跨平台桌面剪贴板与悬浮便签效率工具（X11/Wayland/Windows）"
 license = "MIT"

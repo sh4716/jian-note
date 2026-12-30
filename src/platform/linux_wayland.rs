@@ -10,14 +10,15 @@
 use crate::core::app_info::get_app_root;
 use crate::core::clipboard_manager::ClipboardPayload;
 use crate::core::database::ClipboardItem;
+use crate::core::logger;
 use crate::core::text_tools::strip_html_to_plain;
 use crate::platform::linux_tray::{
     LinuxTrayHandle, play_linux_alert_sound, probe_portal_global_shortcuts, send_linux_notification,
 };
 use crate::platform::linux_x11::{X11ClipboardService, X11WriteData};
 use crate::platform::{
-    PlatformBackend, PlatformCapabilities, PlatformEvent, encode_uri_list, normalize_image_to_png,
-    parse_uri_list,
+    PlatformBackend, PlatformCapabilities, PlatformEvent, SharedClipDedup, encode_uri_list,
+    has_password_manager_mime, normalize_image_to_png, parse_uri_list, prioritize_clipboard_mimes,
 };
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -47,16 +48,6 @@ use wayland_protocols_wlr::data_control::v1::client::{
 /// data-control watcher recognizes self-originated selections immediately and never
 /// calls `offer.receive()` on itself (preventing self-trigger loops & event-loop deadlock).
 const SELF_MARKER_MIME: &str = "application/x-jian-note-internal";
-
-/// Standard password-manager / secret clipboard MIME hints (KeePassXC, Firefox, Chrome, KDE).
-fn has_password_manager_hint(mimes: &[String]) -> bool {
-    mimes.iter().any(|m| {
-        let low = m.trim().to_ascii_lowercase();
-        low == "x-kde-passwordmanagerhint"
-            || low == "application/x-password-manager-hint"
-            || low == "x-special/gnome-copied-password"
-    })
-}
 
 static ACTIVE_WL_WRITERS: AtomicUsize = AtomicUsize::new(0);
 static ACTIVE_WL_READERS: AtomicUsize = AtomicUsize::new(0);
@@ -272,7 +263,7 @@ impl Dispatch<ExtDataControlDeviceV1, ()> for NativeWaylandState {
                 if let Some(offer) = id {
                     let mimes = state.ext_offers.remove(&offer.id()).unwrap_or_default();
                     let is_self = mimes.iter().any(|m| m.eq_ignore_ascii_case(SELF_MARKER_MIME));
-                    let is_secret = has_password_manager_hint(&mimes);
+                    let is_secret = has_password_manager_mime(&mimes);
                     state.ext_current_offer = Some((offer.clone(), mimes.clone()));
                     if !is_self {
                         // Another app took over clipboard (even if compositor fires Selection before Cancelled)
@@ -372,7 +363,7 @@ impl Dispatch<ZwlrDataControlDeviceV1, ()> for NativeWaylandState {
                 if let Some(offer) = id {
                     let mimes = state.wlr_offers.remove(&offer.id()).unwrap_or_default();
                     let is_self = mimes.iter().any(|m| m.eq_ignore_ascii_case(SELF_MARKER_MIME));
-                    let is_secret = has_password_manager_hint(&mimes);
+                    let is_secret = has_password_manager_mime(&mimes);
                     state.wlr_current_offer = Some((offer.clone(), mimes.clone()));
                     if !is_self {
                         // Another app took over clipboard (even if compositor fires Selection before Cancelled)
@@ -529,60 +520,6 @@ fn read_pipe_with_timeout(read_fd: OwnedFd, timeout_ms: i32) -> Option<Vec<u8>> 
     if buf.is_empty() { None } else { Some(buf) }
 }
 
-/// Choose highest-priority MIME type from Wayland offer.
-fn pick_preferred_mime(mimes: &[String]) -> Option<(&'static str, String)> {
-    let find_ci = |want: &str| -> Option<String> {
-        mimes
-            .iter()
-            .find(|m| m.trim().eq_ignore_ascii_case(want))
-            .cloned()
-    };
-    if let Some(m) = find_ci("text/uri-list") {
-        return Some(("file", m));
-    }
-    for img in ["image/png", "image/bmp", "image/jpeg", "image/webp"] {
-        if let Some(m) = find_ci(img) {
-            return Some(("image", m));
-        }
-    }
-    for txt in ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"] {
-        if let Some(m) = find_ci(txt) {
-            return Some(("text", m));
-        }
-    }
-    if let Some(m) = find_ci("text/html") {
-        return Some(("html", m));
-    }
-    None
-}
-
-/// Initiate `offer.receive()` on the Wayland connection and return `(kind, read_fd)`
-/// immediately so actual blocking pipe reads happen on a dedicated worker thread with timeout.
-fn start_wayland_offer_receive(
-    conn: &Connection,
-    offer: &PendingOfferRead,
-) -> Option<(&'static str, OwnedFd)> {
-    let mimes = match offer {
-        PendingOfferRead::Ext(_, m) | PendingOfferRead::Wlr(_, m) => m,
-    };
-    if mimes.iter().any(|m| m.eq_ignore_ascii_case(SELF_MARKER_MIME))
-        || has_password_manager_hint(mimes)
-    {
-        return None;
-    }
-    let (kind, mime) = pick_preferred_mime(mimes)?;
-    let (rfd, wfd) = create_os_pipe()?;
-
-    match offer {
-        PendingOfferRead::Ext(o, _) => o.receive(mime, wfd.as_fd()),
-        PendingOfferRead::Wlr(o, _) => o.receive(mime, wfd.as_fd()),
-    }
-    let _ = conn.flush();
-    // Crucial: drop our write end immediately so EOF is delivered once source finishes writing!
-    drop(wfd);
-    Some((kind, rfd))
-}
-
 fn decode_offer_pipe(kind: &'static str, rfd: OwnedFd, timeout_ms: i32) -> Option<ClipboardPayload> {
     let raw = read_pipe_with_timeout(rfd, timeout_ms)?;
     match kind {
@@ -622,18 +559,40 @@ fn decode_offer_pipe(kind: &'static str, rfd: OwnedFd, timeout_ms: i32) -> Optio
     }
 }
 
-/// Spawn an independent worker thread to drain the Wayland receive pipe with timeout
-/// so the Wayland event loop never stalls or deadlocks even if the source app hangs.
+/// Spawn an independent worker thread that tries candidate MIMEs in priority order with automatic
+/// fallback (so an empty/timed-out image target from WPS/Firefox cleanly falls back to plain text).
 fn spawn_offer_reader_thread(
-    kind: &'static str,
-    rfd: OwnedFd,
-    last_fp: Arc<Mutex<String>>,
+    conn: Connection,
+    offer: PendingOfferRead,
+    shared_dedup: SharedClipDedup,
     event_tx: mpsc::UnboundedSender<PlatformEvent>,
     emit_event: bool,
     sync_reply: Option<std::sync::mpsc::Sender<Option<ClipboardPayload>>>,
 ) {
+    let mimes = match &offer {
+        PendingOfferRead::Ext(_, m) | PendingOfferRead::Wlr(_, m) => m,
+    };
+    if mimes.iter().any(|m| m.eq_ignore_ascii_case(SELF_MARKER_MIME))
+        || has_password_manager_mime(mimes)
+    {
+        if let Some(reply) = sync_reply {
+            let _ = reply.send(None);
+        }
+        return;
+    }
+    let candidates = prioritize_clipboard_mimes(mimes);
+    if candidates.is_empty() {
+        logger::log_info(format!(
+            "Clipboard[wayland] offer skipped (no supported MIME in {:?})",
+            mimes
+        ));
+        if let Some(reply) = sync_reply {
+            let _ = reply.send(None);
+        }
+        return;
+    }
+
     if ACTIVE_WL_READERS.load(Ordering::Relaxed) >= 4 {
-        drop(rfd);
         if let Some(reply) = sync_reply {
             let _ = reply.send(None);
         }
@@ -643,17 +602,45 @@ fn spawn_offer_reader_thread(
     let _ = std::thread::Builder::new()
         .name("wayland-offer-read".into())
         .spawn(move || {
-            let payload = decode_offer_pipe(kind, rfd, 2500);
-            if let Some(ref p) = payload {
-                let fp = p.content_hash();
-                let mut guard = last_fp.lock().unwrap();
-                let is_new = *guard != fp;
-                *guard = fp;
-                drop(guard);
-                if emit_event && (is_new || sync_reply.is_some()) {
-                    let _ = event_tx.send(PlatformEvent::ClipboardCaptured(p.clone()));
+            let mut payload: Option<ClipboardPayload> = None;
+            let mut chosen_mime = String::new();
+            for (kind, mime) in &candidates {
+                let Some((rfd, wfd)) = create_os_pipe() else {
+                    break;
+                };
+                match &offer {
+                    PendingOfferRead::Ext(o, _) => o.receive(mime.clone(), wfd.as_fd()),
+                    PendingOfferRead::Wlr(o, _) => o.receive(mime.clone(), wfd.as_fd()),
+                }
+                let _ = conn.flush();
+                // Crucial: drop our write end immediately so EOF is delivered once source finishes writing!
+                drop(wfd);
+
+                let timeout = if *kind == "image" { 2200 } else { 1500 };
+                if let Some(p) = decode_offer_pipe(kind, rfd, timeout) {
+                    chosen_mime = mime.clone();
+                    payload = Some(p);
+                    break;
                 }
             }
+
+            if let Some(ref p) = payload {
+                let fp = p.content_hash();
+                let is_new = shared_dedup.accept_if_new(&fp);
+                if emit_event && (is_new || sync_reply.is_some()) {
+                    logger::log_info(format!(
+                        "Clipboard[wayland] captured mime={chosen_mime}"
+                    ));
+                    let _ = event_tx.send(PlatformEvent::ClipboardCaptured(p.clone()));
+                }
+            } else {
+                let tried: Vec<&str> = candidates.iter().map(|(_, m)| m.as_str()).collect();
+                logger::log_warn(format!(
+                    "Clipboard[wayland] all candidate MIMEs returned empty/timeout: {:?}",
+                    tried
+                ));
+            }
+
             if let Some(reply) = sync_reply {
                 let _ = reply.send(payload);
             }
@@ -670,7 +657,10 @@ struct NativeWaylandService {
 }
 
 impl NativeWaylandService {
-    fn try_start(event_tx: mpsc::UnboundedSender<PlatformEvent>) -> Option<Self> {
+    fn try_start(
+        event_tx: mpsc::UnboundedSender<PlatformEvent>,
+        shared_dedup: SharedClipDedup,
+    ) -> Option<Self> {
         let conn = Connection::connect_to_env().ok()?;
         let mut queue = conn.new_event_queue::<NativeWaylandState>();
         let qh = queue.handle();
@@ -709,19 +699,6 @@ impl NativeWaylandService {
         let paused_cl = paused.clone();
         let stop_cl = stop.clone();
 
-        let proto_label = match protocol {
-            ActiveProtocol::ExtDataControl => {
-                "Wayland 后台剪贴板实时监听正常（纯 Rust 原生 ext-data-control 协议）"
-            }
-            ActiveProtocol::WlrDataControl => {
-                "Wayland 后台剪贴板实时监听正常（纯 Rust 原生 wlr-data-control 协议）"
-            }
-        };
-        let _ = event_tx.send(PlatformEvent::ClipboardStatusChanged {
-            is_bg_active: true,
-            message: proto_label.into(),
-        });
-
         std::thread::Builder::new()
             .name("wayland-data-control".into())
             .spawn(move || {
@@ -734,6 +711,7 @@ impl NativeWaylandService {
                     wake_rfd,
                     cmd_rx,
                     event_tx,
+                    shared_dedup,
                     paused_cl,
                     stop_cl,
                 );
@@ -797,15 +775,20 @@ fn run_native_wayland_loop(
     wake_rfd: OwnedFd,
     cmd_rx: std::sync::mpsc::Receiver<WlCmd>,
     event_tx: mpsc::UnboundedSender<PlatformEvent>,
+    shared_dedup: SharedClipDedup,
     paused: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
 ) {
-    let last_fp = Arc::new(Mutex::new(String::new()));
     // Seed fingerprint from initial selection on a worker thread without emitting into history
-    if let Some(init_offer) = state.pending_read.take()
-        && let Some((kind, rfd)) = start_wayland_offer_receive(&conn, &init_offer)
-    {
-        spawn_offer_reader_thread(kind, rfd, last_fp.clone(), event_tx.clone(), false, None);
+    if let Some(init_offer) = state.pending_read.take() {
+        spawn_offer_reader_thread(
+            conn.clone(),
+            init_offer,
+            shared_dedup.clone(),
+            event_tx.clone(),
+            false,
+            None,
+        );
     }
 
     let wake_raw = wake_rfd.as_raw_fd();
@@ -822,13 +805,14 @@ fn run_native_wayland_loop(
             match cmd {
                 WlCmd::Stop => return,
                 WlCmd::Write(data, reply) => {
+                    shared_dedup.mark_seen(&data.to_payload().content_hash());
                     let ok = apply_wayland_selection(&conn, &qh, &mut state, protocol, data);
                     let _ = reply.send(ok);
                 }
                 WlCmd::SyncNow(reply) => {
                     if let Some(ref own) = state.owned_data {
                         let p = own.to_payload();
-                        *last_fp.lock().unwrap() = p.content_hash();
+                        shared_dedup.mark_seen(&p.content_hash());
                         let _ = event_tx.send(PlatformEvent::ClipboardCaptured(p.clone()));
                         let _ = reply.send(Some(p));
                     } else {
@@ -842,13 +826,11 @@ fn run_native_wayland_loop(
                                 .as_ref()
                                 .map(|(o, m)| PendingOfferRead::Wlr(o.clone(), m.clone())),
                         };
-                        if let Some(offer) = cur
-                            && let Some((kind, rfd)) = start_wayland_offer_receive(&conn, &offer)
-                        {
+                        if let Some(offer) = cur {
                             spawn_offer_reader_thread(
-                                kind,
-                                rfd,
-                                last_fp.clone(),
+                                conn.clone(),
+                                offer,
+                                shared_dedup.clone(),
                                 event_tx.clone(),
                                 true,
                                 Some(reply),
@@ -867,9 +849,15 @@ fn run_native_wayland_loop(
         }
         if let Some(offer) = state.pending_read.take()
             && !paused.load(Ordering::Relaxed)
-            && let Some((kind, rfd)) = start_wayland_offer_receive(&conn, &offer)
         {
-            spawn_offer_reader_thread(kind, rfd, last_fp.clone(), event_tx.clone(), true, None);
+            spawn_offer_reader_thread(
+                conn.clone(),
+                offer,
+                shared_dedup.clone(),
+                event_tx.clone(),
+                true,
+                None,
+            );
         }
 
         let _ = conn.flush();
@@ -988,50 +976,59 @@ fn read_via_wl_paste(wl_paste: &Path) -> Option<ClipboardPayload> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
-    let (kind, mime) = pick_preferred_mime(&mimes)?;
-    let mut cmd = Command::new(wl_paste);
-    if kind == "text" {
-        cmd.arg("--no-newline");
-    }
-    let out = cmd.arg("--type").arg(&mime).output().ok()?;
-    if !out.status.success() || out.stdout.is_empty() {
+    if mimes.iter().any(|m| m.eq_ignore_ascii_case(SELF_MARKER_MIME)) {
         return None;
     }
-    match kind {
-        "file" => {
-            let paths = parse_uri_list(&out.stdout);
-            if paths.is_empty() {
-                None
-            } else {
-                Some(ClipboardPayload::Files(paths))
+    for (kind, mime) in prioritize_clipboard_mimes(&mimes) {
+        let mut cmd = Command::new(wl_paste);
+        if kind == "text" {
+            cmd.arg("--no-newline");
+        }
+        let Ok(out) = cmd.arg("--type").arg(&mime).output() else {
+            continue;
+        };
+        if !out.status.success() || out.stdout.is_empty() {
+            continue;
+        }
+        let parsed = match kind {
+            "file" => {
+                let paths = parse_uri_list(&out.stdout);
+                if paths.is_empty() {
+                    None
+                } else {
+                    Some(ClipboardPayload::Files(paths))
+                }
             }
-        }
-        "image" => {
-            let (png_bytes, width, height) = normalize_image_to_png(&out.stdout)?;
-            Some(ClipboardPayload::Image {
-                png_bytes,
-                width,
-                height,
-            })
-        }
-        "text" => {
-            let text = String::from_utf8_lossy(&out.stdout).into_owned();
-            if text.trim().is_empty() {
-                None
-            } else {
-                Some(ClipboardPayload::Text(text))
+            "image" => normalize_image_to_png(&out.stdout).map(|(png_bytes, width, height)| {
+                ClipboardPayload::Image {
+                    png_bytes,
+                    width,
+                    height,
+                }
+            }),
+            "text" => {
+                let text = String::from_utf8_lossy(&out.stdout).into_owned();
+                if text.trim().is_empty() {
+                    None
+                } else {
+                    Some(ClipboardPayload::Text(text))
+                }
             }
-        }
-        "html" => {
-            let plain = strip_html_to_plain(&String::from_utf8_lossy(&out.stdout));
-            if plain.is_empty() {
-                None
-            } else {
-                Some(ClipboardPayload::Text(plain))
+            "html" => {
+                let plain = strip_html_to_plain(&String::from_utf8_lossy(&out.stdout));
+                if plain.is_empty() {
+                    None
+                } else {
+                    Some(ClipboardPayload::Text(plain))
+                }
             }
+            _ => None,
+        };
+        if parsed.is_some() {
+            return parsed;
         }
-        _ => None,
     }
+    None
 }
 
 fn write_via_wl_copy(wl_copy: &Path, data: &WaylandWriteData) -> bool {
@@ -1075,6 +1072,10 @@ pub struct LinuxWaylandBackend {
     tx: mpsc::UnboundedSender<PlatformEvent>,
     started: AtomicBool,
     mode: Mutex<WaylandClipMode>,
+    /// Parallel XWayland XFixes co-listener so XWayland apps (WPS, Firefox) are captured even
+    /// when the Wayland compositor doesn't bridge XWayland selections to `data-control`.
+    xwayland_co: Mutex<Option<X11ClipboardService>>,
+    shared_dedup: SharedClipDedup,
     bg_active: AtomicBool,
     mode_note: Mutex<String>,
     tray: Mutex<Option<LinuxTrayHandle>>,
@@ -1087,6 +1088,8 @@ impl LinuxWaylandBackend {
             tx,
             started: AtomicBool::new(false),
             mode: Mutex::new(WaylandClipMode::Degraded),
+            xwayland_co: Mutex::new(None),
+            shared_dedup: SharedClipDedup::new(),
             bg_active: AtomicBool::new(false),
             mode_note: Mutex::new(
                 "正在初始化 Wayland 后台剪贴板监听（ext-data-control / wlr-data-control）...".into(),
@@ -1094,6 +1097,17 @@ impl LinuxWaylandBackend {
             tray: Mutex::new(None),
             has_portal_shortcuts: AtomicBool::new(false),
         }
+    }
+
+    fn try_attach_xwayland_co_listener(&self) -> bool {
+        if std::env::var("DISPLAY").is_ok_and(|d| !d.trim().is_empty())
+            && let Some(svc) =
+                X11ClipboardService::start_co_listener(self.tx.clone(), self.shared_dedup.clone())
+        {
+            *self.xwayland_co.lock().unwrap() = Some(svc);
+            return true;
+        }
+        false
     }
 }
 
@@ -1139,17 +1153,28 @@ impl PlatformBackend for LinuxWaylandBackend {
             .store(probe_portal_global_shortcuts(), Ordering::Relaxed);
 
         // Tier 1 & Tier 2: Pure-Rust native `ext-data-control-v1` / `zwlr-data-control-v1`
-        if let Some(native) = NativeWaylandService::try_start(self.tx.clone()) {
-            let note = match native.protocol {
-                ActiveProtocol::ExtDataControl => {
-                    "Wayland 后台剪贴板实时监听正常（纯 Rust 原生 ext-data-control 协议）"
-                }
-                ActiveProtocol::WlrDataControl => {
-                    "Wayland 后台剪贴板实时监听正常（纯 Rust 原生 wlr-data-control 协议）"
-                }
+        if let Some(native) =
+            NativeWaylandService::try_start(self.tx.clone(), self.shared_dedup.clone())
+        {
+            let has_xwl = self.try_attach_xwayland_co_listener();
+            let proto = match native.protocol {
+                ActiveProtocol::ExtDataControl => "ext-data-control",
+                ActiveProtocol::WlrDataControl => "wlr-data-control",
             };
+            let note = if has_xwl {
+                format!("Wayland 后台剪贴板实时监听正常（原生 {proto} + XWayland 双通道）")
+            } else {
+                format!("Wayland 后台剪贴板实时监听正常（纯 Rust 原生 {proto} 协议）")
+            };
+            logger::log_info(format!(
+                "Wayland clipboard started: protocol={proto} xwayland_co={has_xwl}"
+            ));
             self.bg_active.store(true, Ordering::Relaxed);
-            *self.mode_note.lock().unwrap() = note.to_string();
+            *self.mode_note.lock().unwrap() = note.clone();
+            let _ = self.tx.send(PlatformEvent::ClipboardStatusChanged {
+                is_bg_active: true,
+                message: note,
+            });
             *self.mode.lock().unwrap() = WaylandClipMode::Native(native);
             return;
         }
@@ -1171,10 +1196,10 @@ impl PlatformBackend for LinuxWaylandBackend {
                     let bin_cl = wl_paste.clone();
                     let stop_cl = stop.clone();
                     let paused_cl = paused.clone();
+                    let dedup_cl = self.shared_dedup.clone();
                     let _ = std::thread::Builder::new()
                         .name("wl-paste-watch".into())
                         .spawn(move || {
-                            let mut last_fp = String::new();
                             if let Some(out) = stdout {
                                 for line in BufReader::new(out).lines().map_while(Result::ok) {
                                     if stop_cl.load(Ordering::Relaxed) {
@@ -1185,8 +1210,7 @@ impl PlatformBackend for LinuxWaylandBackend {
                                         && let Some(p) = read_via_wl_paste(&bin_cl)
                                     {
                                         let fp = p.content_hash();
-                                        if fp != last_fp {
-                                            last_fp = fp;
+                                        if dedup_cl.accept_if_new(&fp) {
                                             let _ = tx_cl.send(PlatformEvent::ClipboardCaptured(p));
                                         }
                                     }
@@ -1200,7 +1224,15 @@ impl PlatformBackend for LinuxWaylandBackend {
                             }
                         });
 
-                    let note = "Wayland 后台剪贴板监听正常（wl-paste data-control 协议）".to_string();
+                    let has_xwl = self.try_attach_xwayland_co_listener();
+                    let note = if has_xwl {
+                        "Wayland 后台剪贴板监听正常（wl-paste + XWayland 双通道）".to_string()
+                    } else {
+                        "Wayland 后台剪贴板监听正常（wl-paste data-control 协议）".to_string()
+                    };
+                    logger::log_info(format!(
+                        "Wayland clipboard started: wl-paste xwayland_co={has_xwl}"
+                    ));
                     self.bg_active.store(true, Ordering::Relaxed);
                     *self.mode_note.lock().unwrap() = note.clone();
                     let _ = self.tx.send(PlatformEvent::ClipboardStatusChanged {
@@ -1220,9 +1252,11 @@ impl PlatformBackend for LinuxWaylandBackend {
 
         // Tier 4: XWayland `$DISPLAY` XFixes bridge fallback
         if std::env::var("DISPLAY").is_ok_and(|d| !d.trim().is_empty())
-            && let Some(x11_bridge) = X11ClipboardService::start(self.tx.clone(), false)
+            && let Some(x11_bridge) =
+                X11ClipboardService::start_co_listener(self.tx.clone(), self.shared_dedup.clone())
         {
             let note = "当前 Wayland 合成器未开放 data-control 协议，已启用 XWayland 桥接监听 + 窗口激活同步".to_string();
+            logger::log_info("Wayland clipboard started: tier4 xwayland-only fallback");
             self.bg_active.store(true, Ordering::Relaxed);
             *self.mode_note.lock().unwrap() = note.clone();
             let _ = self.tx.send(PlatformEvent::ClipboardStatusChanged {
@@ -1235,6 +1269,7 @@ impl PlatformBackend for LinuxWaylandBackend {
 
         // Tier 5: Transparent degradation
         let msg = "当前 Wayland 合成器不支持后台剪贴板协议（ext-data-control / wlr-data-control），已自动切换为“窗口激活时同步”模式".to_string();
+        logger::log_warn("Wayland clipboard degraded: no data-control and no XWayland");
         self.bg_active.store(false, Ordering::Relaxed);
         *self.mode_note.lock().unwrap() = msg.clone();
         let _ = self.tx.send(PlatformEvent::ClipboardStatusChanged {
@@ -1250,39 +1285,54 @@ impl PlatformBackend for LinuxWaylandBackend {
             WaylandClipMode::XWaylandBridge(svc) => svc.set_paused(paused),
             WaylandClipMode::Degraded => {}
         }
+        if let Some(ref co) = *self.xwayland_co.lock().unwrap() {
+            co.set_paused(paused);
+        }
     }
 
     fn sync_clipboard_now(&self) -> Option<ClipboardPayload> {
-        match &*self.mode.lock().unwrap() {
+        let primary = match &*self.mode.lock().unwrap() {
             WaylandClipMode::Native(svc) => svc.sync_now(),
             WaylandClipMode::WlPaste { bin, .. } => {
-                let p = read_via_wl_paste(bin)?;
-                let _ = self.tx.send(PlatformEvent::ClipboardCaptured(p.clone()));
-                Some(p)
+                read_via_wl_paste(bin).inspect(|p| {
+                    self.shared_dedup.mark_seen(&p.content_hash());
+                    let _ = self.tx.send(PlatformEvent::ClipboardCaptured(p.clone()));
+                })
             }
             WaylandClipMode::XWaylandBridge(svc) => svc.sync_now(),
-            WaylandClipMode::Degraded => {
-                if let Some(bin) = find_bin("wl-paste")
-                    && let Some(p) = read_via_wl_paste(&bin)
-                {
+            WaylandClipMode::Degraded => find_bin("wl-paste")
+                .and_then(|bin| read_via_wl_paste(&bin))
+                .inspect(|p| {
+                    self.shared_dedup.mark_seen(&p.content_hash());
                     let _ = self.tx.send(PlatformEvent::ClipboardCaptured(p.clone()));
-                    return Some(p);
-                }
-                None
-            }
+                }),
+        };
+        if primary.is_some() {
+            return primary;
         }
+        if let Some(ref co) = *self.xwayland_co.lock().unwrap() {
+            return co.sync_now();
+        }
+        None
     }
 
     fn write_clipboard_text(&self, text: &str) -> bool {
         let data = WaylandWriteData::Text(text.to_string());
-        match &*self.mode.lock().unwrap() {
+        self.shared_dedup.mark_seen(&data.to_payload().content_hash());
+        let primary_ok = match &*self.mode.lock().unwrap() {
             WaylandClipMode::Native(svc) => svc.write(data),
             WaylandClipMode::WlPaste { .. } => find_bin("wl-copy")
                 .is_some_and(|wc| write_via_wl_copy(&wc, &data)),
             WaylandClipMode::XWaylandBridge(svc) => svc.write(X11WriteData::Text(text.to_string())),
             WaylandClipMode::Degraded => find_bin("wl-copy")
                 .is_some_and(|wc| write_via_wl_copy(&wc, &data)),
-        }
+        };
+        let co_ok = if let Some(ref co) = *self.xwayland_co.lock().unwrap() {
+            co.write(X11WriteData::Text(text.to_string()))
+        } else {
+            false
+        };
+        primary_ok || co_ok
     }
 
     fn write_clipboard_item(&self, item: &ClipboardItem, image_path: Option<&Path>) -> bool {
@@ -1305,21 +1355,27 @@ impl PlatformBackend for LinuxWaylandBackend {
             }
             _ => return false,
         };
+        self.shared_dedup
+            .mark_seen(&wl_data.to_payload().content_hash());
+        let xdata = match &wl_data {
+            WaylandWriteData::Text(t) => X11WriteData::Text(t.clone()),
+            WaylandWriteData::ImagePng(b) => X11WriteData::ImagePng(b.clone()),
+            WaylandWriteData::Files(p) => X11WriteData::Files(p.clone()),
+        };
 
-        match &*self.mode.lock().unwrap() {
+        let primary_ok = match &*self.mode.lock().unwrap() {
             WaylandClipMode::Native(svc) => svc.write(wl_data),
             WaylandClipMode::WlPaste { .. } | WaylandClipMode::Degraded => {
                 find_bin("wl-copy").is_some_and(|wc| write_via_wl_copy(&wc, &wl_data))
             }
-            WaylandClipMode::XWaylandBridge(svc) => {
-                let xdata = match wl_data {
-                    WaylandWriteData::Text(t) => X11WriteData::Text(t),
-                    WaylandWriteData::ImagePng(b) => X11WriteData::ImagePng(b),
-                    WaylandWriteData::Files(p) => X11WriteData::Files(p),
-                };
-                svc.write(xdata)
-            }
-        }
+            WaylandClipMode::XWaylandBridge(svc) => svc.write(xdata.clone()),
+        };
+        let co_ok = if let Some(ref co) = *self.xwayland_co.lock().unwrap() {
+            co.write(xdata)
+        } else {
+            false
+        };
+        primary_ok || co_ok
     }
 
     fn register_hotkey(&self, _hotkey: &str) -> (bool, String) {
@@ -1374,6 +1430,9 @@ impl PlatformBackend for LinuxWaylandBackend {
             }
             WaylandClipMode::XWaylandBridge(svc) => svc.stop(),
             WaylandClipMode::Degraded => {}
+        }
+        if let Some(co) = self.xwayland_co.lock().unwrap().take() {
+            co.stop();
         }
         if let Some(tray) = self.tray.lock().unwrap().take() {
             tray.shutdown();
