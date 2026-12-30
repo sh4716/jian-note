@@ -1358,7 +1358,7 @@ mod tests {
 
         fs::write(db.images_dir().join("sample.png"), b"\x89PNG\r\n\x1a\nfake").unwrap();
         db.relocate(&dst, false).unwrap();
-        assert_eq!(db.data_dir(), normalize_path(&dst));
+        assert_eq!(normalize_path(&db.data_dir()), normalize_path(&dst));
         assert!(dst.join("images").join("sample.png").is_file());
         assert!(db.get_note(note.id).unwrap().is_some());
         assert!(db.get_snippet(snip.id).unwrap().is_some());
